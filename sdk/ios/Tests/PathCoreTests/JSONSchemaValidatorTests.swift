@@ -1,4 +1,5 @@
 import Foundation
+import PathTestSupport
 import Testing
 
 /// Checks of the test-only validator beyond what the spec fixtures exercise.
