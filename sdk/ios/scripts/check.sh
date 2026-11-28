@@ -8,3 +8,5 @@ swift build
 swift test
 xcodebuild -scheme Path-Package -destination 'generic/platform=iOS Simulator' \
   -derivedDataPath .build/xcode build-for-testing
+# UIKit capture paths only compile for iOS, so their tests run on a simulator.
+./scripts/test-ios-simulator.sh
