@@ -67,6 +67,21 @@ function subscribeOnline(onChange: () => void) {
 
 const isOnline = () => navigator.onLine
 
+/** Records the page's IDs and returns how many were new. */
+export function rememberNew(
+  seen: Set<string>,
+  events: readonly PathEvent[],
+): number {
+  if (seen.size > SEEN_LIMIT) seen.clear()
+  let added = 0
+  for (const { event_id } of events) {
+    if (seen.has(event_id)) continue
+    seen.add(event_id)
+    added += 1
+  }
+  return added
+}
+
 export function retryDelay(failures: number): number {
   return Math.min(
     POLL_INTERVAL_MS * 2 ** Math.max(0, failures - 1),
@@ -74,10 +89,16 @@ export function retryDelay(failures: number): number {
   )
 }
 
+/** IDs remembered for overlap detection; older ones are forgotten past this. */
+const SEEN_LIMIT = 5_000
+
 /**
  * Polls the project's live events every two seconds while the tab is visible
  * and the stream is not paused. The first request returns the newest events
- * of the last 24 hours; later requests ask only for events after the cursor.
+ * of the last 24 hours. Later requests pass the cursor as `after`: the API
+ * answers with the oldest events received after `cursor − 5 s`, oldest
+ * first, so pages overlap and are merged by `event_id` (the list stays
+ * newest first). A full page with new events is followed straight away.
  */
 export function useLiveStream(
   projectId: string,
@@ -85,6 +106,7 @@ export function useLiveStream(
 ) {
   const [state, dispatch] = useReducer(reducer, initialState)
   const cursor = useRef<string | null>(null)
+  const seen = useRef(new Set<string>())
   const visible = useSyncExternalStore(subscribeVisibility, isDocumentVisible)
   const online = useSyncExternalStore(subscribeOnline, isOnline)
   const [attempt, setAttempt] = useState(0)
@@ -105,12 +127,17 @@ export function useLiveStream(
           signal: controller.signal,
         })
         if (controller.signal.aborted) return
-        if (page.next_cursor) cursor.current = page.next_cursor
+        const full = page.events.length >= LIVE_PAGE_LIMIT
+        const added = rememberNew(seen.current, page.events)
+        // A full page of events we already have means more than a page
+        // arrived inside the overlap window. Its cursor would point back
+        // into that window, so keep ours and wait instead of looping.
+        const stuck = full && added === 0 && cursor.current !== null
+        if (page.next_cursor && !stuck) cursor.current = page.next_cursor
         failures = 0
         dispatch({ type: "received", events: page.events, at: Date.now() })
-        // A full page means more are waiting: fetch them straight away.
-        const delay =
-          page.events.length >= LIVE_PAGE_LIMIT ? 0 : POLL_INTERVAL_MS
+        // A full page with new events means more are waiting.
+        const delay = full && !stuck ? 0 : POLL_INTERVAL_MS
         timer = setTimeout(() => void poll(), delay)
       } catch (error) {
         if (controller.signal.aborted) return

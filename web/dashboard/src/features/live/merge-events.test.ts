@@ -41,6 +41,14 @@ describe("mergeEvents", () => {
     expect(next.events[1]).toBe(b)
   })
 
+  it("keeps newest first when a page arrives oldest first with overlap", () => {
+    const [a, b, c] = [makeEvent(), makeEvent(), makeEvent()]
+    const first = mergeEvents([], [b, a])
+    const next = mergeEvents(first.events, [a, b, c])
+    expect(ids(next.events)).toEqual([c.event_id, b.event_id, a.event_id])
+    expect([...next.added]).toEqual([c.event_id])
+  })
+
   it("keeps at most the newest 1,000 events", () => {
     const many = Array.from({ length: LIVE_EVENT_CAP + 5 }, () => makeEvent())
     const { events } = mergeEvents([], many)
