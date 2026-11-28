@@ -3,13 +3,13 @@
 | Module | Scope |
 | --- | --- |
 | `path-core` | Public `Path` API, event queue, uploader, remote config, kill switch and the main-thread budget meter |
-| `path-autocapture` | View and lifecycle autocapture library |
+| `path-autocapture` | Tap, screen and OkHttp network-error autocapture for Views, Activities and Fragments |
 | `path-replay` | Session replay library |
-| `path-compose` | Optional Compose integration library with Compose on the compile classpath only |
+| `path-compose` | Compose tap capture, `Modifier.pathId`/`pathMask` and Navigation screens; Compose and Navigation are compile-only |
 | `sample` | View-based app that depends on all four SDK modules and sends events to a local collector |
 | `benchmark` | Cold-start and scroll frame-timing Macrobenchmarks for the sample |
 
-Only `path-core` has a public API so far (`path-core/api/path-core.api`). Android SDK 23 is the
+`path-core`, `path-autocapture` and `path-compose` have public APIs (`*/api/*.api`). Android SDK 23 is the
 application and library minimum, and the project compiles and targets API 36. The libraries emit
 JVM 17 bytecode. Consumers need an Android build toolchain that supports JVM 17 class files.
 
@@ -25,7 +25,7 @@ class App : Application() {
 
 Path.optIn()                                   // users start opted out; the choice is persisted
 Path.identify("user-42", mapOf("plan" to "pro"))
-Path.register(mapOf("app_flavor" to "consumer")) // super properties on every track/screen event
+Path.register(mapOf("app_flavor" to "consumer")) // super properties on track, screen and autocaptured events
 Path.screen("Checkout")
 Path.track("Order Created", mapOf("amount" to 120_000, "paid" to true))
 Path.flush()
@@ -68,6 +68,57 @@ Java callers use the same static methods (`Path.track("Order Created", props)`).
   `HttpURLConnection` and JSON is hand-written; no OkHttp, WorkManager or kotlinx-serialization.
   No consumer keep rules are needed (no reflection).
 
+## Autocapture
+
+```kotlin
+Path.init(this, config)
+PathAutocapture.install(this)                  // in Application.onCreate, after Path.init
+PathCompose.install()                          // only if the app uses Compose
+PathCompose.trackNavigation(navController)     // per NavController (Compose or Fragment navigation)
+OkHttpClient.Builder().addInterceptor(PathOkHttpInterceptor()).build()
+
+view.pathId("checkout.pay")                    // stable element id (Java: PathViews.pathId(view, id))
+view.pathMask()                                // never read text inside this view
+Modifier.pathId("checkout.pay").pathMask()     // Compose equivalents; testTag is the fallback id
+@PathScreen("Checkout") class CheckoutFragment : Fragment()
+```
+
+Autocapture follows `Path`'s consent: nothing is captured before `optIn()`, and the kill switch
+and remote config stop it. There is no Gradle plugin, no bytecode rewriting and no `setText` hook.
+
+- **Taps.** Each window's `Window.Callback` is wrapped once: Activities through
+  `ActivityLifecycleCallbacks`, DialogFragments through `FragmentLifecycleCallbacks`, and other
+  dialogs on API 29+ through the public `WindowInspector` (their `Window` comes from one hidden
+  `DecorView` field; if that read fails, such dialogs are skipped). The app's callback always runs
+  first. A gesture is a tap when it stays within the touch slop with one pointer; held past the
+  long-press timeout it is a long press (`$tap` / `$long_press` events, `type: autocapture`).
+- **Element.** The hit test walks one branch from the root to the deepest visible view, then the
+  tap is attributed to the nearest enabled clickable ancestor (or an `AdapterView` row with an item
+  listener). Only that target and its ancestors are read: class, resource id, `contentDescription`
+  (≤ 64 code points), the index in the parent and text of the first four nodes. Children are
+  never visited. `EditText`, password fields and anything inside `pathMask()` never have their text
+  or labels read. `selector` is `[root]>Class:eq(i)#resEntry>…` (≤ 255 code points, cut from the
+  root side), `nodes` lists the target first (≤ 30), `path_id` is the nearest `pathId()`, and
+  position and bounds are in dp. In Compose roots the same model comes from the merged semantics
+  tree (`Compose:<Role>` nodes, `testTag` as the resource id).
+- **Frustration.** `$rage_tap` is `"true"` when at least 3 taps land within 1 s and 30 dp;
+  `$dead_tap` is `"true"` when no clickable view or semantics node was hit.
+- **Screens.** Activity and androidx Fragment resumes propose a screen; only the last proposal in
+  100 ms is recorded, so the innermost visible Fragment wins. DialogFragments and hidden Fragments
+  are not screens. Names come from `@PathScreen`, then `PathAutocaptureConfig.screenNamer`, then
+  the class's simple name. Navigation destinations use the route pattern (never argument values),
+  or a `PathRouteNamer`. The consumer rules keep `@PathScreen` and Fragment class names in minified
+  apps; give other screens explicit names.
+- **Network errors.** `PathOkHttpInterceptor` records `$network_error` for HTTP 400–599 with the
+  method, status, time to response headers and the URL path without query or fragment; numeric,
+  UUID, hex, email, long-digit and token segments become `:id` (or pass a `PathRouteTemplate`).
+  The host is the `$host` property. Bodies, headers and query values are never read. Failures
+  without a response are not recorded (the schema requires a status).
+- **Main thread.** A tap costs one measured capture of at most 0.5 ms on the shared
+  `MainThreadBudget`; while the rolling 2% budget is spent, taps are skipped and counted rather
+  than captured late. Class and resource names, selectors, rage taps and JSON are built on the
+  `path-core` worker. One input event produces at most one interaction.
+
 ## Build and test
 
 Install JDK 17 locally for the Gradle daemon and the build toolchain. The wrapper can launch
@@ -92,15 +143,24 @@ from `mavenLocal()`:
 `path-core` emits Kotlin 2.1 metadata and depends on the Kotlin 2.1 stdlib, so apps that build with
 Kotlin 2.0 or newer can use it.
 
-`path-core` unit tests run on the JVM with Robolectric (Android SDK 34). The conformance tests
+Unit tests run on the JVM with Robolectric (Android SDK 34). The conformance tests
 validate the events and batches the SDK produces against `spec/schema/v1/conformance/*.json`,
 read from `../../spec`, with a test-only JSON Schema validator. Upload tests run the real
-`HttpURLConnection` transport against MockWebServer.
+`HttpURLConnection` transport against MockWebServer. `AutocaptureEndToEndTest` sends taps, screens
+and OkHttp errors through the real SDK to MockWebServer and validates them against the same schemas.
+
+`path-autocapture` also has an instrumented per-tap timing test (p95 ≤ 0.5 ms on a 24-level,
+~150-view tree):
+
+```sh
+./gradlew :path-autocapture:connectedDebugAndroidTest
+```
 
 ## Sample app
 
-The sample initializes Path in `SampleApplication` and has buttons for opt in, track, screen,
-flush and opt out. It reads the collector from Gradle properties, defaulting to the emulator's
+The sample initializes Path and autocapture in `SampleApplication` and has buttons (with
+`pathId`s) for opt in, track, screen, flush and opt out, above a 60-row list whose rows record a
+track event. It reads the collector from Gradle properties, defaulting to the emulator's
 host loopback and a fake key:
 
 ```sh
@@ -127,4 +187,5 @@ in the local project plan. Run the Macrobenchmarks on a physical Android device 
 ```
 
 The benchmark uses the signed, minified, profileable sample variant. Its startup and frame timings
-establish a sample baseline for future SDK changes.
+establish a sample baseline for future SDK changes. `tapFrames` taps buttons and list rows after
+opting in; compare it with a build without `PathAutocapture.install` for the autocapture cost.
