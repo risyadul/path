@@ -76,4 +76,20 @@ class LimitsTest {
         assertNull(result["extra"])
         assertEquals("p253", result.keys.last())
     }
+
+    @Test
+    fun eventPropertiesWinOverSuperPropertiesWhenTheCapApplies() {
+        val supers = (0 until 254).associate { "super_$it" to "s" }
+        val merged = Limits.eventProperties(supers, mapOf("own" to 1, "super_3" to "event"))
+
+        assertEquals(254, merged.size)
+        assertEquals("1", merged["own"])
+        assertEquals("event", merged["super_3"])
+    }
+
+    @Test
+    fun superPropertiesFillTheRemainingRoom() {
+        val merged = Limits.eventProperties(mapOf("plan" to "pro", "sku" to "S"), mapOf("sku" to "A1"))
+        assertEquals(mapOf("plan" to "pro", "sku" to "A1"), merged)
+    }
 }

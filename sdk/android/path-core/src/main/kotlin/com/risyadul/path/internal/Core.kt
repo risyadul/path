@@ -108,7 +108,7 @@ internal class Core(
         val name = Limits.truncate(command.name)
         if (name.isEmpty()) return debugDrop("empty event name")
         if (!beginEvent(command.at)) return
-        emit(EventType.TRACK, name, command.at, Limits.properties(superProperties, command.properties))
+        emit(EventType.TRACK, name, command.at, Limits.eventProperties(superProperties, command.properties))
     }
 
     private fun screen(command: Command.Screen) {
@@ -117,7 +117,7 @@ internal class Core(
         val isRecording = beginEvent(command.at)
         screen = screen.next(name)
         if (isRecording) {
-            emit(EventType.SCREEN, name, command.at, Limits.properties(superProperties, command.properties))
+            emit(EventType.SCREEN, name, command.at, Limits.eventProperties(superProperties, command.properties))
         } else {
             state.write(state.sessionEntries(session, screen))
         }

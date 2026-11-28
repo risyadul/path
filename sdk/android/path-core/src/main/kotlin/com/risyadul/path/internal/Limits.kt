@@ -31,6 +31,29 @@ internal object Limits {
         return result
     }
 
+    /**
+     * The properties of one event: its own [properties] first, then [superProperties] in the room
+     * left under [MAX_PROPERTIES]. Event properties win on a name clash and are never crowded out.
+     */
+    fun eventProperties(
+        superProperties: Map<String, String>,
+        properties: Map<String, Any?>?,
+    ): Map<String, String> {
+        val own = properties(properties)
+        if (superProperties.isEmpty()) return own
+        val result = LinkedHashMap<String, String>()
+        var room = MAX_PROPERTIES - own.size
+        for ((name, value) in superProperties) {
+            if (room <= 0) break
+            if (name !in own) {
+                result[name] = value
+                room--
+            }
+        }
+        result.putAll(own)
+        return result
+    }
+
     /** Only immutable scalar types are supported; anything else is dropped rather than guessed. */
     fun stringify(value: Any?): String? =
         when (value) {
