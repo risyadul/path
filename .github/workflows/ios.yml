@@ -1,0 +1,35 @@
+name: iOS SDK
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'sdk/ios/**'
+      - '.github/workflows/ios.yml'
+  pull_request:
+    paths:
+      - 'sdk/ios/**'
+      - '.github/workflows/ios.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Select Xcode 26.6
+        run: |
+          sudo xcode-select -s /Applications/Xcode_26.6.app
+          xcodebuild -version
+      - name: Check the Swift package
+        working-directory: sdk/ios
+        run: scripts/check.sh
