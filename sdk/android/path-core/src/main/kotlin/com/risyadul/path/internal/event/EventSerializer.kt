@@ -30,6 +30,7 @@ internal class EventSerializer(
         json.field("previous", event.screen.previous?.let(Limits::truncate))
         json.endObject()
         writeContext(json, event.identity.deviceId, dynamic)
+        event.writeExtra?.invoke(json)
         json.endObject()
         return json.toString()
     }

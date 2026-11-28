@@ -25,7 +25,12 @@ internal class Runtime(
     private val config: PathConfig,
 ) {
     private val worker = Worker<Command>(WORKER_NAME, QUEUE_CAPACITY, ::boot, ::dispatch)
+
+    @Volatile
     private var core: Core? = null
+
+    /** See [com.risyadul.path.internal.capture.PathCapture.isRecording]; true while booting. */
+    val isRecording: Boolean get() = core?.isRecording ?: true
 
     fun start() {
         worker.start()

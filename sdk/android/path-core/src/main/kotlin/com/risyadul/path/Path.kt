@@ -5,6 +5,7 @@ import com.risyadul.path.internal.Command
 import com.risyadul.path.internal.KillSwitch
 import com.risyadul.path.internal.PathLog
 import com.risyadul.path.internal.Runtime
+import com.risyadul.path.internal.capture.RuntimeHolder
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -22,7 +23,7 @@ import java.util.concurrent.atomic.AtomicReference
  */
 @Suppress("TooManyFunctions") // One function per public API call.
 public object Path {
-    private val runtime = AtomicReference<Runtime?>()
+    private val runtime: AtomicReference<Runtime?> get() = RuntimeHolder.ref
 
     /** Starts the SDK once per process. Later calls are ignored. Main-thread cost is under 2 ms. */
     @JvmStatic
@@ -91,7 +92,7 @@ public object Path {
         submit { Command.Reset }
     }
 
-    /** Adds super properties sent with every later `track` and `screen` event. Persisted. */
+    /** Adds super properties sent with every later `track`, `screen` and autocaptured event. Persisted. */
     @JvmStatic
     public fun register(superProperties: Map<String, Any?>) {
         submit { Command.Register(LinkedHashMap(superProperties)) }

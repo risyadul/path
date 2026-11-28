@@ -1,5 +1,6 @@
 package com.risyadul.path.internal
 
+import com.risyadul.path.internal.capture.CaptureJson
 import com.risyadul.path.internal.config.ConfigFetcher
 import com.risyadul.path.internal.event.DeviceInfo
 import com.risyadul.path.internal.event.DynamicContext
@@ -10,6 +11,7 @@ import com.risyadul.path.internal.event.Identity
 import com.risyadul.path.internal.event.ScreenState
 import com.risyadul.path.internal.event.Session
 import com.risyadul.path.internal.event.SessionPolicy
+import com.risyadul.path.internal.json.JsonWriter
 import com.risyadul.path.internal.net.BatchUploader
 import com.risyadul.path.internal.store.EventStore
 import com.risyadul.path.internal.store.PathDatabase
@@ -75,6 +77,9 @@ internal class Core(
         }
     }
 
+    /** Read from any thread by capture modules before they spend main-thread time. */
+    val isRecording: Boolean get() = isOptedIn && !isRemoteDisabled
+
     fun isUploadAllowed(): Boolean = isOptedIn && !isRemoteDisabled && parts.isNetworkConnected()
 
     fun handle(command: Command) {
@@ -86,6 +91,7 @@ internal class Core(
             is Command.Register -> register(command.properties)
             is Command.Unregister -> unregister(command.name)
             is Command.Foreground -> foreground(command)
+            is Command.Capture -> capture(command)
             Command.Reset -> reset()
             Command.OptIn -> optIn()
             Command.OptOut -> optOut()
@@ -136,6 +142,17 @@ internal class Core(
             )
         ) {
             emit(EventType.ALIAS, ALIAS_EVENT, command.at, emptyMap(), AliasIds(userId, previousId))
+        }
+    }
+
+    private fun capture(command: Command.Capture) {
+        val event = (if (isRecording) command.payload.build() else null) ?: return
+        val name = Limits.truncate(event.name)
+        val writeExtra = CaptureJson.writerFor(event)
+        if (name.isEmpty() || writeExtra == null) return debugDrop("invalid captured event")
+        if (beginEvent(command.at)) {
+            val properties = Limits.properties(superProperties, event.properties)
+            emit(CaptureJson.typeOf(event), name, command.at, properties, writeExtra = writeExtra)
         }
     }
 
@@ -198,12 +215,14 @@ internal class Core(
         return true
     }
 
+    @Suppress("LongParameterList") // Optional parts of the event schema.
     private fun emit(
         type: EventType,
         name: String,
         at: Long,
         properties: Map<String, String>,
         alias: AliasIds? = null,
+        writeExtra: ((JsonWriter) -> Unit)? = null,
     ) {
         val current = checkNotNull(session) { "beginEvent must run before emit" }
         val event =
@@ -218,6 +237,7 @@ internal class Core(
                 sessionId = current.id,
                 properties = properties,
                 screen = screen,
+                writeExtra = writeExtra,
             )
         val json = serializer.serialize(event, parts.dynamicContext())
         val dropped =

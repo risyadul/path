@@ -39,6 +39,12 @@ internal sealed interface Command {
         val isForeground: Boolean,
     ) : Command
 
+    /** An event built on the worker by a capture module ([payload] runs there). */
+    class Capture(
+        val at: Long,
+        val payload: com.risyadul.path.internal.capture.CapturePayload,
+    ) : Command
+
     object Reset : Command
 
     object OptIn : Command

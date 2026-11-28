@@ -1,5 +1,7 @@
 package com.risyadul.path.internal.event
 
+import com.risyadul.path.internal.json.JsonWriter
+
 /** Static per-process app and device facts. */
 internal class DeviceInfo(
     val appId: String,
@@ -33,6 +35,8 @@ internal enum class EventType(
     SCREEN("screen"),
     IDENTIFY("identify"),
     ALIAS("alias"),
+    AUTOCAPTURE("autocapture"),
+    NETWORK_ERROR("network_error"),
 }
 
 /** One event after truncation, ready to serialize. */
@@ -48,4 +52,6 @@ internal class EventData(
     val sessionId: String,
     val properties: Map<String, String>,
     val screen: ScreenState,
+    /** Writes the type-specific `element` or `network` object, if any. */
+    val writeExtra: ((JsonWriter) -> Unit)? = null,
 )
