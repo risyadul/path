@@ -37,6 +37,7 @@ type config struct {
 	batchBudget        int64
 	trustedProxy       netip.Addr
 	perIPLimit         int
+	maxInserts         int
 }
 
 func loadConfig(getenv func(string) string) (config, error) {
@@ -79,6 +80,13 @@ func loadConfig(getenv func(string) string) (config, error) {
 		}
 	}
 
+	maxInserts := defaultMaxInserts
+	if value := getenv("PATH_CLICKHOUSE_MAX_INSERTS"); value != "" {
+		maxInserts, err = strconv.Atoi(value)
+		if err != nil || maxInserts < 1 || maxInserts > maxMaxInserts {
+			return config{}, fmt.Errorf("PATH_CLICKHOUSE_MAX_INSERTS must be an integer from 1 to %d", maxMaxInserts)
+		}
+	}
 
 	pgConfig, err := postgres.Config(getenv)
 	if err != nil {
@@ -94,6 +102,7 @@ func loadConfig(getenv func(string) string) (config, error) {
 		batchBudget:        batchBudget,
 		trustedProxy:       trustedProxy,
 		perIPLimit:         perIPLimit,
+		maxInserts:         maxInserts,
 	}, nil
 }
 

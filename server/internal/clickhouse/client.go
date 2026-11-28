@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type Client struct {
@@ -34,13 +35,37 @@ func ParseOrigin(value string) (*url.URL, error) {
 	return endpoint, nil
 }
 
-func NewClient(origin *url.URL, user, password string) *Client {
+// Option configures a Client.
+type Option func(*http.Transport)
+
+// idleConnTimeout stays below ClickHouse's default keep_alive_timeout of
+// 10 seconds, so the client does not pick a connection the server is closing.
+// Streamed insert bodies cannot be replayed on another connection.
+const idleConnTimeout = 5 * time.Second
+
+// WithMaxConns caps open connections to ClickHouse and keeps that many idle,
+// so bursts reuse connections instead of opening new ones. Requests beyond
+// the cap wait for a free connection until their context ends.
+func WithMaxConns(n int) Option {
+	return func(transport *http.Transport) {
+		transport.MaxConnsPerHost = n
+		transport.MaxIdleConnsPerHost = n
+		transport.MaxIdleConns = n
+		transport.IdleConnTimeout = idleConnTimeout
+	}
+}
+
+func NewClient(origin *url.URL, user, password string, options ...Option) *Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	for _, option := range options {
+		option(transport)
+	}
 	return &Client{
 		origin:   origin.String(),
 		user:     user,
 		password: password,
 		http: &http.Client{
-			Transport: http.DefaultTransport.(*http.Transport).Clone(),
+			Transport: transport,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},

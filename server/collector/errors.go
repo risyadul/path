@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"time"
 )
 
 // apiError is an HTTP error body that follows spec/schema/v1/error-response.json.
@@ -29,6 +30,15 @@ var (
 	errRateLimited         = apiError{status: http.StatusTooManyRequests, Code: "rate_limited", Message: "Retry after the indicated delay.", retryAfter: 1}
 	errInvalidConfigQuery  = apiError{status: http.StatusBadRequest, Code: "invalid_query", Message: "app_version, sdk_name and sdk_version are required and at most 255 characters."}
 )
+
+// storageUnavailable answers a batch while ClickHouse inserts are failing.
+// Retry-After is at least one second, which the spec requires on 503.
+func storageUnavailable(wait time.Duration) apiError {
+	return apiError{
+		status: http.StatusServiceUnavailable, Code: "unavailable",
+		Message: "Event storage is unavailable.", retryAfter: max(1, int((wait+time.Second-1)/time.Second)),
+	}
+}
 
 func writeError(w http.ResponseWriter, e apiError) {
 	header := w.Header()

@@ -36,7 +36,8 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		return err
 	}
 
-	client := clickhouse.NewClient(cfg.clickHouseURL, cfg.clickHouseUser, cfg.clickHousePassword)
+	client := clickhouse.NewClient(cfg.clickHouseURL, cfg.clickHouseUser, cfg.clickHousePassword,
+		clickhouse.WithMaxConns(cfg.maxInserts+clickHouseConnHeadroom))
 	defer client.Close()
 
 	// Requests fail closed with 503 until the first key snapshot loads.
@@ -53,6 +54,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 			batchBudget:  cfg.batchBudget,
 			trustedProxy: cfg.trustedProxy,
 			perIPLimit:   cfg.perIPLimit,
+			maxInserts:   cfg.maxInserts,
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		WriteTimeout:      responseTimeout,

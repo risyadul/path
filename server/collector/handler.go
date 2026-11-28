@@ -39,6 +39,9 @@ type handlerDeps struct {
 	batchBudget  int64
 	trustedProxy netip.Addr
 	perIPLimit   int
+	// maxInserts and insertWait default to defaultMaxInserts and insertSlotWait.
+	maxInserts int
+	insertWait time.Duration
 }
 
 func newHandler(deps handlerDeps) http.Handler {

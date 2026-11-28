@@ -331,6 +331,77 @@ func TestComposeReusedBatchIDStoresBothEventSets(t *testing.T) {
 	}
 }
 
+// TestComposeClickHouseOutageOpensCircuit pauses ClickHouse so inserts hang.
+// Batches get retry after the store timeout, then the collector answers 503
+// with Retry-After without sending inserts, and recovers once ClickHouse is
+// back.
+func TestComposeClickHouseOutageOpensCircuit(t *testing.T) {
+	const stalled = 6 // More than the breaker threshold of five.
+	body := func() string {
+		now := time.Now().UTC()
+		return fmt.Sprintf(`{"schema_version":1,"batch_id":%q,"sent_at":%q,"events":[%s]}`, uuidV7(),
+			now.Format(time.RFC3339Nano), integrationEvent(uuidV7(), randomUUID(4), `"type":"track","user_id":null`, now))
+	}
+	compose(t, "pause", "clickhouse")
+	paused := true
+	// Deferred rather than t.Cleanup, whose t.Context is already canceled.
+	defer func() {
+		if paused {
+			compose(t, "unpause", "clickhouse")
+		}
+	}()
+
+	started := time.Now()
+	var wg sync.WaitGroup
+	statuses := make(chan string, stalled)
+	for range stalled {
+		wg.Go(func() {
+			status, response := sendBatch(t, body())
+			statuses <- fmt.Sprintf("%d %s", status, response)
+		})
+	}
+	wg.Wait()
+	close(statuses)
+	for status := range statuses {
+		if !strings.HasPrefix(status, "200 ") || !strings.Contains(status, `"status":"retry"`) {
+			t.Fatalf("stalled insert returned %s", status)
+		}
+	}
+	t.Logf("%d stalled batches got retry after %s", stalled, time.Since(started).Round(time.Millisecond))
+
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, baseURL(t)+"/v1/batch", strings.NewReader(body()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+writeKey(t))
+	started = time.Now()
+	response, err := (&http.Client{Timeout: 5 * time.Second}).Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, _ := io.ReadAll(response.Body)
+	response.Body.Close()
+	retryAfter, _ := strconv.Atoi(response.Header.Get("Retry-After"))
+	if response.StatusCode != http.StatusServiceUnavailable || retryAfter < 1 || !strings.Contains(string(payload), `"code":"unavailable"`) {
+		t.Fatalf("open circuit returned HTTP %d, Retry-After %q: %s", response.StatusCode, response.Header.Get("Retry-After"), payload)
+	}
+	t.Logf("open circuit answered HTTP 503 with Retry-After %d in %s", retryAfter, time.Since(started).Round(time.Millisecond))
+
+	compose(t, "unpause", "clickhouse")
+	paused = false
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		time.Sleep(time.Duration(max(retryAfter, 1)) * time.Second)
+		status, response := sendBatch(t, body())
+		if status == http.StatusOK && strings.Contains(string(response), `"status":"accepted"`) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("collector did not recover after ClickHouse resumed: HTTP %d %s", status, response)
+		}
+	}
+}
+
 // postAccepted sends a batch, resending after HTTP 429, and reports a problem
 // unless every event is accepted. It is safe to call from any goroutine.
 func postAccepted(t *testing.T, body func() string) string {

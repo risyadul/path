@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/netip"
@@ -15,7 +16,7 @@ const storeTimeout = 10 * time.Second
 type batchIngest struct {
 	logger       *slog.Logger
 	keys         *writeKeyCache
-	store        eventStore
+	inserts      *insertGate
 	now          func() time.Time
 	budget       batchBudget
 	clients      *clientUploads
@@ -23,12 +24,20 @@ type batchIngest struct {
 }
 
 func newBatchIngest(deps handlerDeps, budget batchBudget) *batchIngest {
+	slots, wait := deps.maxInserts, deps.insertWait
+	if slots <= 0 {
+		slots = defaultMaxInserts
+	}
+	if wait <= 0 {
+		wait = insertSlotWait
+	}
+	breaker := newCircuitBreaker(deps.now, breakerThreshold, breakerCooldown)
 	return &batchIngest{
-		logger: deps.logger,
-		keys:   deps.keys,
-		store:  deps.store,
-		now:    deps.now,
-		budget: budget,
+		logger:  deps.logger,
+		keys:    deps.keys,
+		inserts: newInsertGate(deps.store, slots, wait, breaker),
+		now:     deps.now,
+		budget:  budget,
 		clients: &clientUploads{
 			clients:     make(map[netip.Addr]*uploadClient),
 			inFlightMax: deps.perIPLimit,
@@ -39,9 +48,15 @@ func newBatchIngest(deps handlerDeps, budget batchBudget) *batchIngest {
 }
 
 func (b *batchIngest) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// Skew correction compares sent_at with arrival, not with the end of a slow upload.
+	receivedAt := b.now().UTC()
 	projectID, failure := authorizeProject(r, b.keys)
 	if failure != nil {
 		rejectBatch(w, *failure)
+		return
+	}
+	if wait, open := b.inserts.breaker.unavailable(); open {
+		rejectBatch(w, storageUnavailable(wait))
 		return
 	}
 	compressed, failure := checkBatchFraming(r)
@@ -71,15 +86,21 @@ func (b *batchIngest) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, envelopeError(err))
 		return
 	}
-	results := b.ingest(r.Context(), projectID, batch)
+	results, err := b.ingest(r.Context(), projectID, receivedAt, batch)
+	if errors.Is(err, errCircuitOpen) {
+		wait, _ := b.inserts.breaker.unavailable()
+		writeError(w, storageUnavailable(wait))
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(struct {
 		Results []eventResult `json:"results"`
 	}{Results: results})
 }
 
-func (b *batchIngest) ingest(ctx context.Context, projectID string, batch batchEnvelope) []eventResult {
-	receivedAt := b.now().UTC()
+// ingest stores the valid events. It returns errCircuitOpen, with no results,
+// when ClickHouse inserts are failing and the batch was not attempted.
+func (b *batchIngest) ingest(ctx context.Context, projectID string, receivedAt time.Time, batch batchEnvelope) ([]eventResult, error) {
 	results, rows, stripped := processEvents(batchContext{
 		projectID:  projectID,
 		receivedAt: receivedAt,
@@ -89,21 +110,27 @@ func (b *batchIngest) ingest(ctx context.Context, projectID string, batch batchE
 		b.logger.Info("stripped unknown event fields", "project_id", projectID, "count", stripped)
 	}
 	if len(rows.events) == 0 {
-		return results
+		return results, nil
 	}
 	rows.batchID = batch.batchID
-	// Finish an insert the client stopped waiting for; the retry is deduplicated.
+	// Finish an insert the client stopped waiting for, so its retry is likely
+	// to find the rows already stored.
 	storeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
 	defer cancel()
-	if err := b.store.store(storeCtx, rows); err != nil {
-		b.logger.Warn("batch insert failed; valid events get retry", "project_id", projectID, "events", len(rows.events), "error", err)
-		for index := range results {
-			if results[index].Status == "accepted" {
-				results[index].Status = "retry"
-			}
+	err := b.inserts.store(storeCtx, rows)
+	switch {
+	case err == nil:
+		return results, nil
+	case errors.Is(err, errCircuitOpen):
+		return nil, err
+	}
+	b.logger.Warn("batch insert failed; valid events get retry", "project_id", projectID, "events", len(rows.events), "error", err)
+	for index := range results {
+		if results[index].Status == "accepted" {
+			results[index].Status = "retry"
 		}
 	}
-	return results
+	return results, nil
 }
 
 func authorizeProject(r *http.Request, keys *writeKeyCache) (string, *apiError) {

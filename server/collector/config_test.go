@@ -25,6 +25,9 @@ func TestLoadConfig(t *testing.T) {
 		{"invalid Postgres port", "POSTGRES_PORT", "0", "POSTGRES_PORT"},
 		{"custom decode budget", "PATH_BATCH_DECODE_BUDGET_BYTES", "160000001", ""},
 		{"decode budget below one maximum batch per client", "PATH_BATCH_DECODE_BUDGET_BYTES", "159999999", "PATH_BATCH_DECODE_BUDGET_BYTES"},
+		{"custom insert cap", "PATH_CLICKHOUSE_MAX_INSERTS", "8", ""},
+		{"zero insert cap", "PATH_CLICKHOUSE_MAX_INSERTS", "0", "PATH_CLICKHOUSE_MAX_INSERTS"},
+		{"insert cap above maximum", "PATH_CLICKHOUSE_MAX_INSERTS", "257", "PATH_CLICKHOUSE_MAX_INSERTS"},
 		{"custom per-IP cap", "PATH_BATCH_MAX_IN_FLIGHT_PER_IP", "7", ""},
 		{"zero per-IP cap", "PATH_BATCH_MAX_IN_FLIGHT_PER_IP", "0", "PATH_BATCH_MAX_IN_FLIGHT_PER_IP"},
 		{"custom trusted proxy", "PATH_CADDY_IP", "172.31.242.13", ""},
@@ -73,6 +76,13 @@ func TestLoadConfig(t *testing.T) {
 			wantProxy := "invalid IP"
 			if test.key == "PATH_CADDY_IP" {
 				wantProxy = test.value
+			}
+			wantInserts := defaultMaxInserts
+			if test.key == "PATH_CLICKHOUSE_MAX_INSERTS" {
+				wantInserts = 8
+			}
+			if cfg.maxInserts != wantInserts {
+				t.Fatalf("got %d insert slots, want %d", cfg.maxInserts, wantInserts)
 			}
 			if cfg.perIPLimit != wantLimit || cfg.trustedProxy.String() != wantProxy {
 				t.Fatalf("got per-IP limit %d and trusted proxy %v, want %d and %s", cfg.perIPLimit, cfg.trustedProxy, wantLimit, wantProxy)
