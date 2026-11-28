@@ -10,17 +10,20 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
-// TestComposeBatchIsStoredOnce posts a batch through the edge, checks that
+// TestComposeBatchRetryCollapses posts a batch through the edge, checks that
 // ClickHouse holds every accepted event and identity row, and that resending
-// the same batch_id does not store the events twice. The device clock runs ten
-// minutes slow, so each attempt gets a different corrected timestamp and sort
-// key; only the insert deduplication token can drop the retry.
-func TestComposeBatchIsStoredOnce(t *testing.T) {
+// the batch leaves one row per event after FINAL. The device clock runs ten
+// minutes slow, so each attempt gets a different corrected timestamp; the
+// sorting key ends in event_id without timestamp, so the copies still collapse.
+func TestComposeBatchRetryCollapses(t *testing.T) {
+	waitOutUTCMidnight(t)
 	project := composeEnv(t, "migrate", "PATH_BOOTSTRAP_PROJECT_ID")
 	anonymous := randomUUID(4)
 	trackID, identifyID, tapID := uuidV7(), uuidV7(), uuidV7()
@@ -54,9 +57,10 @@ func TestComposeBatchIsStoredOnce(t *testing.T) {
 	params := map[string]string{"project": project}
 	final := clickHouseQuery(t, "SELECT count() FROM path.events FINAL WHERE project_id = {project:UUID} AND event_id IN "+ids, params)
 	raw := clickHouseQuery(t, "SELECT count() FROM path.events WHERE project_id = {project:UUID} AND event_id IN "+ids, params)
-	if final != "3" || raw != "3" {
-		t.Fatalf("stored %s rows (%s after FINAL), want 3 after a duplicate batch", raw, final)
+	if final != "3" {
+		t.Fatalf("stored %s rows, %s after FINAL; want 3 after FINAL", raw, final)
 	}
+	t.Logf("resent batch: %s raw rows, %s after FINAL", raw, final)
 
 	element = clickHouseQuery(t, "SELECT element_selector, element_target_class, element_target_text, element_bounds_w, "+
 		"round(dateDiff('second', client_timestamp, timestamp) / 60) FROM path.events WHERE event_id = '"+tapID+"' FORMAT TSV", nil)
@@ -188,4 +192,198 @@ func uuidV7() string {
 	binary.BigEndian.PutUint64(millis[:], uint64(time.Now().UnixMilli()))
 	stamp := hex.EncodeToString(millis[2:])
 	return stamp[:8] + "-" + stamp[8:] + id[13:]
+}
+
+// TestComposeRetryAmidConcurrentBatches resends a batch while dozens of other
+// batches insert at the same time, so the retry shares an async insert flush
+// and can be stored twice. Readers deduplicate by event_id, and FINAL must
+// collapse the copies even though the ten-minute clock skew gives each attempt
+// a different corrected timestamp.
+func TestComposeRetryAmidConcurrentBatches(t *testing.T) {
+	const (
+		concurrent      = 35
+		eventsPerBatch  = 20
+		rounds          = 2
+		retriedBatchLen = 20
+	)
+	waitOutUTCMidnight(t)
+	project := composeEnv(t, "migrate", "PATH_BOOTSTRAP_PROJECT_ID")
+	anonymous := randomUUID(4)
+	skew := -10 * time.Minute
+
+	// Events keep their device timestamps across attempts; sent_at is fresh on
+	// every attempt, as the spec requires.
+	batch := func(batchID string, ids []string) func() string {
+		created := time.Now().UTC().Add(skew)
+		events := make([]string, len(ids))
+		for index, id := range ids {
+			events[index] = integrationEvent(id, anonymous, `"type":"track","user_id":null`, created.Add(-time.Duration(index)*time.Second))
+		}
+		joined := strings.Join(events, ",")
+		return func() string {
+			sentAt := time.Now().UTC().Add(skew)
+			return fmt.Sprintf(`{"schema_version":1,"batch_id":%q,"sent_at":%q,"events":[%s]}`,
+				batchID, sentAt.Format(time.RFC3339Nano), joined)
+		}
+	}
+	newIDs := func(count int) []string {
+		ids := make([]string, count)
+		for index := range ids {
+			ids[index] = uuidV7()
+		}
+		return ids
+	}
+
+	retried := batch(uuidV7(), newIDs(retriedBatchLen))
+	unique := retriedBatchLen
+	for round := range rounds {
+		if round > 0 {
+			// Let the per-client start allowance refill.
+			time.Sleep(2500 * time.Millisecond)
+		}
+		bodies := []func() string{retried}
+		for range concurrent {
+			bodies = append(bodies, batch(uuidV7(), newIDs(eventsPerBatch)))
+			unique += eventsPerBatch
+		}
+		var wg sync.WaitGroup
+		failures := make(chan string, len(bodies))
+		for _, body := range bodies {
+			wg.Go(func() {
+				if problem := postAccepted(t, body); problem != "" {
+					failures <- problem
+				}
+			})
+		}
+		wg.Wait()
+		close(failures)
+		for problem := range failures {
+			t.Fatalf("round %d: %s", round+1, problem)
+		}
+	}
+
+	params := map[string]string{"project": project, "anonymous": anonymous}
+	where := " WHERE project_id = {project:UUID} AND anonymous_id = {anonymous:UUID}"
+	distinct := clickHouseQuery(t, "SELECT count() FROM (SELECT event_id FROM path.events"+where+" GROUP BY event_id)", params)
+	final := clickHouseQuery(t, "SELECT count() FROM path.events FINAL"+where, params)
+	raw := clickHouseQuery(t, "SELECT count() FROM path.events"+where, params)
+	want := strconv.Itoa(unique)
+	if distinct != want || final != want {
+		t.Fatalf("got %s distinct event IDs and %s rows after FINAL (%s raw), want %s", distinct, final, raw, want)
+	}
+	t.Logf("%d batches per round: %s raw rows, %s distinct event IDs, %s after FINAL", concurrent+1, raw, distinct, final)
+}
+
+// TestComposeFinalCollapsesSkewedCopies stores two copies of one event whose
+// corrected timestamps differ by ten minutes on the same UTC day, as a retry
+// stored twice under clock skew would, and checks that FINAL keeps one copy:
+// the one received last.
+func TestComposeFinalCollapsesSkewedCopies(t *testing.T) {
+	project := composeEnv(t, "migrate", "PATH_BOOTSTRAP_PROJECT_ID")
+	params := map[string]string{"project": project, "event": uuidV7(), "person": randomUUID(4)}
+	// Each copy is its own insert and part; pause merges so both stay visible.
+	clickHouseQuery(t, "SYSTEM STOP MERGES path.events", nil)
+	// Deferred rather than t.Cleanup, whose t.Context is already canceled.
+	defer clickHouseQuery(t, "SYSTEM START MERGES path.events", nil)
+	for _, minutes := range []string{"0", "10"} {
+		params["minutes"] = minutes
+		clickHouseQuery(t, "INSERT INTO path.events (event_id, project_id, event, type, timestamp, client_timestamp, received_at, person_id) "+
+			"SELECT {event:UUID}, {project:UUID}, 'Skewed', 'track', day + toIntervalMinute({minutes:UInt8}), day, "+
+			"day + toIntervalMinute({minutes:UInt8} + 1), {person:UUID} "+
+			"FROM (SELECT toDateTime64(toStartOfDay(now('UTC')), 3, 'UTC') + toIntervalHour(12) AS day)", params)
+	}
+	where := " WHERE project_id = {project:UUID} AND event_id = {event:UUID}"
+	if raw := clickHouseQuery(t, "SELECT count() FROM path.events"+where, params); raw != "2" {
+		t.Fatalf("stored %s copies before FINAL, want 2", raw)
+	}
+	kept := clickHouseQuery(t, "SELECT count(), max(dateDiff('minute', client_timestamp, timestamp)) FROM path.events FINAL"+where+" FORMAT TSV", params)
+	if kept != "1\t10" {
+		t.Fatalf("FINAL kept %q (count, minutes of skew), want one copy, the later one", kept)
+	}
+}
+
+// TestComposeReusedBatchIDStoresBothEventSets checks that a different batch
+// sent under an already used batch_id is stored rather than dropped as a
+// duplicate of the first.
+func TestComposeReusedBatchIDStoresBothEventSets(t *testing.T) {
+	project := composeEnv(t, "migrate", "PATH_BOOTSTRAP_PROJECT_ID")
+	anonymous := randomUUID(4)
+	batchID := uuidV7()
+	first, second := []string{uuidV7(), uuidV7()}, []string{uuidV7()}
+	for _, ids := range [][]string{first, second} {
+		now := time.Now().UTC()
+		events := make([]string, len(ids))
+		for index, id := range ids {
+			events[index] = integrationEvent(id, anonymous, `"type":"track","user_id":null`, now)
+		}
+		body := fmt.Sprintf(`{"schema_version":1,"batch_id":%q,"sent_at":%q,"events":[%s]}`,
+			batchID, now.Format(time.RFC3339Nano), strings.Join(events, ","))
+		for _, result := range postIntegrationBatch(t, body) {
+			if result.Status != "accepted" {
+				t.Fatalf("result %+v", result)
+			}
+		}
+	}
+	stored := clickHouseQuery(t, "SELECT count() FROM path.events FINAL WHERE project_id = {project:UUID} AND anonymous_id = {anonymous:UUID}",
+		map[string]string{"project": project, "anonymous": anonymous})
+	if stored != "3" {
+		t.Fatalf("stored %s events from two event sets under one batch_id, want 3", stored)
+	}
+}
+
+// postAccepted sends a batch, resending after HTTP 429, and reports a problem
+// unless every event is accepted. It is safe to call from any goroutine.
+func postAccepted(t *testing.T, body func() string) string {
+	for attempt := 0; ; attempt++ {
+		status, response := sendBatch(t, body())
+		if status == http.StatusTooManyRequests && attempt < 5 {
+			time.Sleep(time.Second)
+			continue
+		}
+		var parsed struct {
+			Results []integrationResult `json:"results"`
+		}
+		if status != http.StatusOK || json.Unmarshal(response, &parsed) != nil {
+			return fmt.Sprintf("HTTP %d %s", status, response)
+		}
+		for _, result := range parsed.Results {
+			if result.Status != "accepted" {
+				return fmt.Sprintf("result %+v", result)
+			}
+		}
+		return ""
+	}
+}
+
+// sendBatch posts a batch without failing the test, so goroutines can use it.
+func sendBatch(t *testing.T, body string) (int, []byte) {
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, baseURL(t)+"/v1/batch", strings.NewReader(body))
+	if err != nil {
+		return 0, []byte(err.Error())
+	}
+	request.Header.Set("Authorization", "Bearer "+writeKey(t))
+	response, err := (&http.Client{Timeout: 30 * time.Second}).Do(request)
+	if err != nil {
+		return 0, []byte(err.Error())
+	}
+	defer response.Body.Close()
+	payload, err := io.ReadAll(response.Body)
+	if err != nil {
+		return 0, []byte(err.Error())
+	}
+	return response.StatusCode, payload
+}
+
+// waitOutUTCMidnight keeps a test's attempts on one UTC day, because copies
+// of an event collapse only when their corrected timestamps share a date.
+func waitOutUTCMidnight(t *testing.T) {
+	t.Helper()
+	now := time.Now().UTC()
+	midnight := now.Truncate(24 * time.Hour).Add(24 * time.Hour)
+	if until := midnight.Sub(now); until < 2*time.Minute {
+		t.Logf("waiting %s for UTC midnight to pass", (until + 2*time.Minute).Round(time.Second))
+		time.Sleep(until + 2*time.Minute)
+	} else if since := now.Sub(midnight.Add(-24 * time.Hour)); since < 2*time.Minute {
+		time.Sleep(2*time.Minute - since)
+	}
 }
