@@ -26,6 +26,9 @@ type slowClickHouse struct {
 	active      atomic.Int32
 	peak        atomic.Int32
 	connections atomic.Int32
+	// open and peakOpen track concurrently open connections.
+	open     atomic.Int32
+	peakOpen atomic.Int32
 }
 
 func newSlowClickHouse(t *testing.T) *slowClickHouse {
@@ -47,8 +50,18 @@ func newSlowClickHouse(t *testing.T) *slowClickHouse {
 		}
 	}))
 	slow.server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
-		if state == http.StateNew {
+		switch state {
+		case http.StateNew:
 			slow.connections.Add(1)
+			open := slow.open.Add(1)
+			for {
+				peak := slow.peakOpen.Load()
+				if open <= peak || slow.peakOpen.CompareAndSwap(peak, open) {
+					break
+				}
+			}
+		case http.StateClosed, http.StateHijacked:
+			slow.open.Add(-1)
 		}
 	}
 	slow.server.Start()
@@ -132,8 +145,11 @@ func TestWithMaxConnsCapsConnectionsWithoutGate(t *testing.T) {
 		})
 	}
 	inserts.Wait()
-	if connections := slow.connections.Load(); connections > maxConns {
-		t.Fatalf("client opened %d connections, cap %d", connections, maxConns)
+	// When the deadline closes in-flight connections, queued requests may dial
+	// replacements before they see the cancellation, so count connections
+	// open at the same time rather than every connection ever opened.
+	if open := slow.peakOpen.Load(); open > maxConns {
+		t.Fatalf("client held %d connections open at once, cap %d", open, maxConns)
 	}
 }
 
