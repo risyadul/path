@@ -9,7 +9,10 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-const openAPIFile = "openapi/collector.v1.yaml"
+const (
+	openAPIFile    = "openapi/collector.v1.yaml"
+	apiOpenAPIFile = "openapi/api.v1.yaml"
+)
 
 func TestOpenAPIMetaSchema(t *testing.T) {
 	const metaSchema = "https://spec.openapis.org/oas/3.1/schema/2026-11-05"
@@ -24,8 +27,10 @@ func TestOpenAPIMetaSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := schema.Validate(readOpenAPI(t)); err != nil {
-		t.Fatal(err)
+	for _, file := range []string{openAPIFile, apiOpenAPIFile} {
+		if err := schema.Validate(readOpenAPIFile(t, file)); err != nil {
+			t.Fatalf("%s: %v", file, err)
+		}
 	}
 }
 
@@ -79,8 +84,13 @@ func TestOpenAPISchemaReferences(t *testing.T) {
 
 func readOpenAPI(t *testing.T) map[string]any {
 	t.Helper()
+	return readOpenAPIFile(t, openAPIFile)
+}
+
+func readOpenAPIFile(t *testing.T, file string) map[string]any {
+	t.Helper()
 	var doc map[string]any
-	if err := yaml.Unmarshal(readFile(t, openAPIFile), &doc); err != nil {
+	if err := yaml.Unmarshal(readFile(t, file), &doc); err != nil {
 		t.Fatal(err)
 	}
 	return doc

@@ -1,0 +1,130 @@
+package spec
+
+import (
+	"bytes"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/santhosh-tekuri/jsonschema/v6"
+)
+
+// TestAPIOpenAPIReferences checks that every internal $ref in the dashboard
+// API resolves, and that each component schema compiles and accepts its examples.
+func TestAPIOpenAPIReferences(t *testing.T) {
+	doc := apiOpenAPIJSON(t)
+	if doc["openapi"] != "3.1.0" {
+		t.Fatalf("OpenAPI version = %v, want 3.1.0", doc["openapi"])
+	}
+
+	var count int
+	var walk func(any)
+	walk = func(value any) {
+		switch value := value.(type) {
+		case map[string]any:
+			for key, entry := range value {
+				if key != "$ref" {
+					walk(entry)
+					continue
+				}
+				count++
+				ref, ok := entry.(string)
+				if !ok || !strings.HasPrefix(ref, "#/") {
+					t.Fatalf("dashboard API $ref %v must point inside the document", entry)
+				}
+				if resolvePointer(doc, ref) == nil {
+					t.Fatalf("dashboard API $ref %q does not resolve", ref)
+				}
+			}
+		case []any:
+			for _, entry := range value {
+				walk(entry)
+			}
+		}
+	}
+	walk(doc)
+	if count < 10 {
+		t.Fatalf("found %d $refs, want the API to reuse its components", count)
+	}
+
+	const base = specBaseURL + apiOpenAPIFile
+	compiler := jsonschema.NewCompiler()
+	compiler.DefaultDraft(jsonschema.Draft2020)
+	compiler.AssertFormat()
+	compiler.UseRegexpEngine(compilePattern)
+	if err := compiler.AddResource(base, doc); err != nil {
+		t.Fatal(err)
+	}
+	schemas := doc["components"].(map[string]any)["schemas"].(map[string]any)
+	var examples int
+	for name, raw := range schemas {
+		schema, err := compiler.Compile(base + "#/components/schemas/" + name)
+		if err != nil {
+			t.Fatalf("compile %s: %v", name, err)
+		}
+		list, _ := raw.(map[string]any)["examples"].([]any)
+		for i, example := range list {
+			examples++
+			if err := schema.Validate(example); err != nil {
+				t.Errorf("%s example %d: %v", name, i, err)
+			}
+		}
+	}
+	if examples < 4 {
+		t.Fatalf("validated %d examples, want at least four", examples)
+	}
+}
+
+func TestAPIOpenAPIRejectsInvalidEvents(t *testing.T) {
+	const base = specBaseURL + apiOpenAPIFile
+	compiler := jsonschema.NewCompiler()
+	compiler.DefaultDraft(jsonschema.Draft2020)
+	compiler.AssertFormat()
+	if err := compiler.AddResource(base, apiOpenAPIJSON(t)); err != nil {
+		t.Fatal(err)
+	}
+	live, err := compiler.Compile(base + "#/components/schemas/LiveEvents")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{
+		`{"events":[]}`,
+		`{"events":[{"event_id":"not-a-uuid"}],"next_cursor":null}`,
+		`{"events":[],"next_cursor":5}`,
+	} {
+		value, err := jsonschema.UnmarshalJSON(strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if live.Validate(value) == nil {
+			t.Errorf("LiveEvents accepted %s", body)
+		}
+	}
+}
+
+func apiOpenAPIJSON(t *testing.T) map[string]any {
+	t.Helper()
+	// Round-trip through JSON so YAML integers become the numbers the validator expects.
+	raw, err := json.Marshal(readOpenAPIFile(t, apiOpenAPIFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return value.(map[string]any)
+}
+
+func resolvePointer(doc any, ref string) any {
+	current := doc
+	for _, token := range strings.Split(strings.TrimPrefix(ref, "#/"), "/") {
+		token = strings.NewReplacer("~1", "/", "~0", "~").Replace(token)
+		object, ok := current.(map[string]any)
+		if !ok {
+			return nil
+		}
+		current = object[token]
+	}
+	return current
+}

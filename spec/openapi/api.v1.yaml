@@ -1,0 +1,507 @@
+openapi: 3.1.0
+info:
+  title: Path Dashboard API
+  version: '1.0.0'
+  description: |
+    JSON API for the Path dashboard, served under `/api` on the dashboard
+    origin. Sign in with `POST /api/v1/auth/login` to receive an opaque,
+    HttpOnly session cookie (`__Host-path_session`, or `path_session` when the
+    server runs with `PATH_INSECURE_COOKIES=1` on plain-HTTP localhost). The
+    session expires after 14 days without use; activity extends it.
+
+    Every state-changing request (`POST`, `PUT`, `PATCH`, `DELETE`) must send
+    the header `X-Path-CSRF: 1`, otherwise the API returns HTTP 403 with code
+    `csrf_required`. Errors use the `Error` body. Project-scoped endpoints
+    return HTTP 404 both for unknown projects and for projects the signed-in
+    user is not a member of.
+servers:
+  - url: /
+security:
+  - SessionCookie: []
+paths:
+  /api/v1/auth/login:
+    post:
+      operationId: login
+      summary: Sign in with email and password
+      description: |
+        Emails are case-insensitive. Attempts are rate limited per client IP
+        and failed attempts per email address; a limited attempt returns HTTP
+        429 with `Retry-After` in seconds.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '204':
+          description: Signed in. The response sets the session cookie.
+          headers:
+            Set-Cookie:
+              description: HttpOnly, SameSite=Strict, Path=/, Secure session cookie.
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          description: The email or password is incorrect (`invalid_credentials`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          $ref: '#/components/responses/CsrfRequired'
+        '429':
+          description: Too many attempts (`rate_limited`).
+          headers:
+            Retry-After:
+              description: Seconds to wait before the next attempt.
+              schema:
+                type: integer
+                minimum: 1
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/v1/auth/logout:
+    post:
+      operationId: logout
+      summary: End the current session
+      description: Succeeds without a session and always clears the cookie.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '204':
+          description: Signed out.
+        '403':
+          $ref: '#/components/responses/CsrfRequired'
+  /api/v1/me:
+    get:
+      operationId: getMe
+      summary: The signed-in user and the projects they can access
+      responses:
+        '200':
+          description: Current user.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Me'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+  /api/v1/projects/{projectId}/events/live:
+    get:
+      operationId: listLiveEvents
+      summary: Newest events, for polling the Live view
+      description: |
+        Without `after`, returns the newest events received in the last 24
+        hours. With `after`, returns only events received strictly after that
+        cursor, newest first, still bounded by the last 24 hours. When more
+        than `limit` new events exist, the oldest of them are skipped.
+
+        Clients poll every few seconds with the previous `next_cursor`. A
+        retried delivery of an already-seen event can appear again with a later
+        `received_at`; deduplicate by `event_id`. Properties larger than 32 KiB
+        are replaced by `{}` with `properties_truncated: true`; fetch the event
+        to read them.
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - name: after
+          in: query
+          description: Opaque cursor from a previous `next_cursor`.
+          schema:
+            type: string
+            maxLength: 128
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 100
+      responses:
+        '200':
+          description: Events, newest first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LiveEvents'
+        '400':
+          description: Invalid `limit` (`invalid_request`) or `after` (`invalid_cursor`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /api/v1/projects/{projectId}/events/{eventId}:
+    get:
+      operationId: getEvent
+      summary: One event with all stored context
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - name: eventId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The event, including detail-only fields.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Event'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+components:
+  securitySchemes:
+    SessionCookie:
+      type: apiKey
+      in: cookie
+      name: __Host-path_session
+  parameters:
+    CsrfHeader:
+      name: X-Path-CSRF
+      in: header
+      required: true
+      schema:
+        type: string
+        const: '1'
+    ProjectId:
+      name: projectId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  responses:
+    InvalidRequest:
+      description: Malformed body (`invalid_request`).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    CsrfRequired:
+      description: Missing `X-Path-CSRF` header (`csrf_required`).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthenticated:
+      description: No valid session (`unauthenticated`).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: Unknown project, project without membership, or unknown event (`not_found`).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unavailable:
+      description: Event storage failed or timed out (`unavailable`). Retry later.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          description: Stable machine-readable code.
+        message:
+          type: string
+          description: Human-readable explanation.
+      examples:
+        - code: invalid_credentials
+          message: The email or password is incorrect.
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          minLength: 1
+          maxLength: 254
+        password:
+          type: string
+          minLength: 1
+          maxLength: 1024
+      examples:
+        - email: owner@example.com
+          password: correct horse battery staple
+    User:
+      type: object
+      required: [id, email]
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+    Project:
+      type: object
+      required: [id, name]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+    Me:
+      type: object
+      required: [user, projects]
+      properties:
+        user:
+          $ref: '#/components/schemas/User'
+        projects:
+          type: array
+          items:
+            $ref: '#/components/schemas/Project'
+      examples:
+        - user:
+            id: 11111111-1111-4111-8111-111111111111
+            email: owner@example.com
+          projects:
+            - id: 22222222-2222-4222-8222-222222222222
+              name: Consumer app
+    LiveEvents:
+      type: object
+      required: [events, next_cursor]
+      properties:
+        events:
+          type: array
+          maxItems: 200
+          items:
+            $ref: '#/components/schemas/Event'
+        next_cursor:
+          description: Cursor of the newest returned event, or the incoming cursor when none was returned. Null on a first request with no events.
+          type: [string, 'null']
+      examples:
+        - events: []
+          next_cursor: null
+    NullableString:
+      type: [string, 'null']
+    NullableNumber:
+      type: [number, 'null']
+    Event:
+      type: object
+      required: [event_id, event, type, timestamp, received_at, anonymous_id, user_id, person_id, session_id,
+        screen, properties, context, element, network]
+      properties:
+        event_id:
+          type: string
+          format: uuid
+        event:
+          type: string
+        type:
+          type: string
+          description: Event type from the SDK, e.g. track, screen, identify, alias, autocapture.
+        timestamp:
+          type: string
+          format: date-time
+          description: Event time after clock-skew correction (UTC, millisecond precision).
+        client_timestamp:
+          type: string
+          format: date-time
+          description: Detail only. The timestamp as sent by the SDK.
+        received_at:
+          type: string
+          format: date-time
+        anonymous_id:
+          type: string
+          format: uuid
+        user_id:
+          $ref: '#/components/schemas/NullableString'
+        person_id:
+          type: string
+          format: uuid
+          description: Canonical person after identity merges.
+        session_id:
+          type: string
+          format: uuid
+        screen:
+          type: object
+          required: [name, seq, previous]
+          properties:
+            name:
+              $ref: '#/components/schemas/NullableString'
+            seq:
+              type: [integer, 'null']
+              minimum: 0
+            previous:
+              $ref: '#/components/schemas/NullableString'
+        properties:
+          type: object
+        properties_truncated:
+          type: boolean
+          description: Live list only. True when properties were too large and replaced by `{}`.
+        context:
+          $ref: '#/components/schemas/EventContext'
+        element:
+          oneOf:
+            - type: 'null'
+            - $ref: '#/components/schemas/Element'
+        network:
+          oneOf:
+            - type: 'null'
+            - $ref: '#/components/schemas/NetworkCall'
+      examples:
+        - event_id: 019bc460-d00a-7000-8000-000000000000
+          event: $autocapture
+          type: autocapture
+          timestamp: '2026-11-18T11:06:40.123Z'
+          received_at: '2026-11-18T11:06:40.500Z'
+          anonymous_id: 019bc460-0000-7000-8000-00000000000a
+          user_id: null
+          person_id: 019bc460-0000-7000-8000-0000000000dd
+          session_id: 019bc460-0000-7000-8000-0000000000bb
+          screen: {name: Checkout, seq: 4, previous: Cart}
+          properties: {plan: pro}
+          context:
+            app: {version: 5.2.0, build: '520'}
+            os: {name: Android, version: '15'}
+            device: {model: 22071212AG, manufacturer: Xiaomi}
+            network: {type: wifi, carrier: null}
+            locale: id-ID
+            sdk: {name: path-android, version: 0.1.0}
+          element:
+            selector: Button#pay
+            path_id: a1b2
+            interaction: tap
+            target: {class: android.widget.Button, res_id: pay, text: Pay}
+            x_dp: 120.5
+            y_dp: 640
+          network: null
+    EventContext:
+      type: object
+      required: [app, os, device, network, locale, sdk]
+      properties:
+        app:
+          type: object
+          required: [version, build]
+          properties:
+            id:
+              description: Detail only.
+              $ref: '#/components/schemas/NullableString'
+            version:
+              $ref: '#/components/schemas/NullableString'
+            build:
+              $ref: '#/components/schemas/NullableString'
+        os:
+          type: object
+          required: [name, version]
+          properties:
+            name:
+              $ref: '#/components/schemas/NullableString'
+            version:
+              $ref: '#/components/schemas/NullableString'
+        device:
+          type: object
+          required: [model, manufacturer]
+          properties:
+            id:
+              description: Detail only.
+              $ref: '#/components/schemas/NullableString'
+            model:
+              $ref: '#/components/schemas/NullableString'
+            manufacturer:
+              $ref: '#/components/schemas/NullableString'
+        network:
+          type: object
+          required: [type, carrier]
+          properties:
+            type:
+              $ref: '#/components/schemas/NullableString'
+            carrier:
+              $ref: '#/components/schemas/NullableString'
+        locale:
+          $ref: '#/components/schemas/NullableString'
+        sdk:
+          type: object
+          required: [name, version]
+          properties:
+            name:
+              $ref: '#/components/schemas/NullableString'
+            version:
+              $ref: '#/components/schemas/NullableString'
+        screen:
+          description: Detail only. Screen size in dp and pixel density.
+          type: object
+          properties:
+            width:
+              $ref: '#/components/schemas/NullableNumber'
+            height:
+              $ref: '#/components/schemas/NullableNumber'
+            density:
+              $ref: '#/components/schemas/NullableNumber'
+    Element:
+      type: object
+      required: [selector, path_id, interaction, target, x_dp, y_dp]
+      properties:
+        selector:
+          type: string
+        path_id:
+          type: string
+        interaction:
+          type: string
+        target:
+          type: object
+          required: [class, res_id, text]
+          properties:
+            class:
+              $ref: '#/components/schemas/NullableString'
+            res_id:
+              $ref: '#/components/schemas/NullableString'
+            text:
+              $ref: '#/components/schemas/NullableString'
+        x_dp:
+          $ref: '#/components/schemas/NullableNumber'
+        y_dp:
+          $ref: '#/components/schemas/NullableNumber'
+        bounds:
+          description: Detail only.
+          type: object
+          properties:
+            x:
+              $ref: '#/components/schemas/NullableNumber'
+            y:
+              $ref: '#/components/schemas/NullableNumber'
+            w:
+              $ref: '#/components/schemas/NullableNumber'
+            h:
+              $ref: '#/components/schemas/NullableNumber'
+        nodes:
+          description: Detail only. Autocapture nodes from the target outward, as sent by the SDK.
+          type: array
+          items:
+            type: object
+    NetworkCall:
+      type: object
+      required: [method, path, status, duration_ms]
+      properties:
+        method:
+          type: string
+        path:
+          type: string
+        status:
+          type: [integer, 'null']
+        duration_ms:
+          $ref: '#/components/schemas/NullableNumber'

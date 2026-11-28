@@ -2,6 +2,9 @@
 
 [JSON Schema Draft 2020-12](schema/v1/) defines the v1 payloads.
 [Collector OpenAPI 3.1](openapi/collector.v1.yaml) defines the HTTP endpoints.
+[Dashboard API OpenAPI 3.1](openapi/api.v1.yaml) defines the session-authenticated API under `/api`.
+Tests validate both documents against the OpenAPI 3.1 meta-schema and the
+dashboard API's component examples against their schemas.
 Replay uploads are reserved for M4.
 
 ## Ingest a batch
