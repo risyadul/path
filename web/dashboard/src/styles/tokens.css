@@ -64,6 +64,20 @@
   --chart-7: oklch(52% 0.17 27);
   --chart-8: oklch(45% 0.01 90);
 
+  /* Retention intensity: one cobalt ramp; each step names its readable text colour */
+  --heat-1: oklch(96.5% 0.018 262);
+  --heat-1-text: var(--text);
+  --heat-2: oklch(92.5% 0.04 262);
+  --heat-2-text: var(--text);
+  --heat-3: oklch(86% 0.07 262);
+  --heat-3-text: var(--text);
+  --heat-4: oklch(76% 0.11 262);
+  --heat-4-text: oklch(17% 0.02 262);
+  --heat-5: oklch(54% 0.16 262);
+  --heat-5-text: oklch(99% 0.005 262);
+  --heat-6: oklch(41% 0.15 262);
+  --heat-6-text: oklch(99% 0.005 262);
+
   /* Shape, depth and motion */
   --radius: 4px;
   --radius-control: 2px;
@@ -127,6 +141,19 @@
     --chart-6: oklch(78% 0.13 140);
     --chart-7: oklch(70% 0.16 27);
     --chart-8: oklch(72% 0.01 90);
+
+    --heat-1: oklch(23% 0.03 262);
+    --heat-1-text: var(--text);
+    --heat-2: oklch(29% 0.06 262);
+    --heat-2-text: var(--text);
+    --heat-3: oklch(36% 0.09 262);
+    --heat-3-text: var(--text);
+    --heat-4: oklch(45% 0.12 262);
+    --heat-4-text: oklch(97% 0.005 262);
+    --heat-5: oklch(64% 0.13 262);
+    --heat-5-text: oklch(15% 0.02 262);
+    --heat-6: oklch(78% 0.1 262);
+    --heat-6-text: oklch(15% 0.02 262);
 
     --elevation-overlay:
       0 0 0 1px var(--rule-strong), 0 16px 40px -12px oklch(0% 0 0 / 0.6);

@@ -27,7 +27,7 @@ const destinations = [
 ] as const
 
 const placeholders = destinations.filter(
-  ([label]) => !["Live", "Insights"].includes(label),
+  ([label]) => !["Live", "Insights", "Funnels", "Retention"].includes(label),
 )
 
 const detailDestinations = [
