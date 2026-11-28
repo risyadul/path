@@ -74,6 +74,32 @@ struct EngineBehaviorTests {
     #expect(firstDevice?["id"] as? String != lastDevice?["id"] as? String)
   }
 
+  @Test func identifyingADifferentUserStartsAFreshAnonymousIdentity() throws {
+    let harness = EngineHarness()
+    harness.setUp()
+    harness.engine.submit(.register(["tier": "gold"]))
+    harness.engine.submit(.identify("user-a", traits: [:]))
+    harness.engine.submit(.identify("user-a", traits: ["plan": "pro"]))
+    harness.engine.submit(.track("As A", properties: [:]))
+    harness.engine.submit(.identify("user-b", traits: [:]))
+    harness.engine.submit(.track("As B", properties: [:]))
+
+    let events = try harness.pendingEvents()
+    let anonymousIDs = events.map { $0["anonymous_id"] as? String }
+    let sessions = events.map { $0["session_id"] as? String }
+    #expect(
+      events.map { $0["user_id"] as? String } == ["user-a", "user-a", "user-a", "user-b", "user-b"])
+    // Re-identifying the same user keeps the identity; a different user gets a new one, so
+    // the collector cannot merge A's anonymous history into B.
+    #expect(Set(anonymousIDs[0...2]).count == 1)
+    #expect(anonymousIDs[3] != anonymousIDs[2] && anonymousIDs[3] == anonymousIDs[4])
+    #expect(sessions[3] != sessions[2])
+    // Like reset(): super properties are cleared, consent is kept.
+    #expect(events[2]["properties"] as? [String: String] == ["tier": "gold"])
+    #expect(events[4]["properties"] as? [String: String] == [:])
+    #expect(harness.engine.inspect { $0.state.isOptedIn })
+  }
+
   @Test func carriesScreenContextAndSuperProperties() throws {
     let harness = EngineHarness()
     harness.setUp()

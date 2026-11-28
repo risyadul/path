@@ -34,6 +34,8 @@ public enum Path {
   }
 
   /// Sets the user ID carried by later events and records an `$identify` event with `traits`.
+  /// Identifying a different user than the current one first acts like `reset()`: new
+  /// anonymous and device IDs, no super properties, new session; consent is kept.
   public static func identify(_ userID: String, traits: [String: String] = [:]) {
     Engine.shared.submit(.identify(userID, traits: traits))
   }
