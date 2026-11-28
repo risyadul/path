@@ -15,7 +15,7 @@ let package = Package(
     .target(name: "PathAutocapture", dependencies: ["PathCore"]),
     .target(name: "PathReplay", dependencies: ["PathCore"]),
     .testTarget(name: "PathCoreTests", dependencies: ["PathCore"]),
-    .testTarget(name: "PathAutocaptureTests", dependencies: ["PathAutocapture"]),
+    .testTarget(name: "PathAutocaptureTests", dependencies: ["PathAutocapture", "PathCore"]),
     .testTarget(name: "PathReplayTests", dependencies: ["PathReplay"]),
   ],
   swiftLanguageModes: [.v6]

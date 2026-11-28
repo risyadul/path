@@ -12,7 +12,7 @@ Path is a Swift package for iOS 15 and later. It uses Swift 6 language mode, whi
 
 ## Main-thread budget
 
-`PathCore` contains an internal, main-actor-isolated timer for synchronous work. It measures elapsed time with `mach_absolute_time`, including any time the block spends waiting. The SDK keeps one shared instance: each call passes its own limit to `measure(maxCallNanoseconds:_:)` (for example 0.5 ms for a tap, 4 ms for a replay capture), while all calls draw from one rolling limit expressed as a percentage of the trailing second. Usage at the limit is within budget. Nested intervals count once toward rolling usage, work that throws still counts, and the timer charges its own bookkeeping to the rolling budget. Tests inject a monotonic clock and advance it without sleeping.
+`PathCore` contains a main-actor-isolated timer with `package` access (usable by every Path target, invisible to host apps) for synchronous work. It measures elapsed time with `mach_absolute_time`, including any time the block spends waiting. The SDK keeps one shared instance: each call passes its own limit to `measure(maxCallNanoseconds:_:)` (for example 0.5 ms for a tap, 4 ms for a replay capture), while all calls draw from one rolling limit expressed as a percentage of the trailing second. Usage at the limit is within budget. Nested intervals count once toward rolling usage, work that throws still counts, and the timer charges its own bookkeeping to the rolling budget. Tests inject a monotonic clock and advance it without sleeping.
 
 `mach_absolute_time` is a Required Reason API, so `PathCore` ships `PrivacyInfo.xcprivacy` declaring `NSPrivacyAccessedAPICategorySystemBootTime` with reason `35F9.1`.
 

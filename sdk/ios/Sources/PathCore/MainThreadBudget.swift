@@ -2,19 +2,20 @@ import Darwin
 
 /// Tracks how much main-thread time Path spends, per call and over a rolling one-second window.
 ///
+/// Visible to every target in the Path package (`package` access) but not to host apps.
 /// Use a single shared instance for the whole SDK: every capture path (taps, screens, replay)
 /// passes its own per-call limit to `measure(maxCallNanoseconds:_:)`, while all of them draw from
 /// one rolling budget. Separate instances would each get the full rolling allowance and could
 /// together exceed it.
 @MainActor
-final class MainThreadBudget {
+package final class MainThreadBudget {
   /// Usage as of the end of the measured work. The call's own bookkeeping is charged afterwards,
   /// so it shows up in the next report rather than this one.
-  struct Report {
-    let elapsedNanoseconds: UInt64
-    let rollingNanoseconds: UInt64
-    let isCallBudgetExceeded: Bool
-    let isRollingBudgetExceeded: Bool
+  package struct Report {
+    package let elapsedNanoseconds: UInt64
+    package let rollingNanoseconds: UInt64
+    package let isCallBudgetExceeded: Bool
+    package let isRollingBudgetExceeded: Bool
   }
 
   private static let windowNanoseconds: UInt64 = 1_000_000_000
@@ -32,7 +33,7 @@ final class MainThreadBudget {
   private var firstInterval = 0
   private var completedNanoseconds: UInt64 = 0
 
-  init(
+  package init(
     maxRollingPercent: Double,
     nowNanoseconds: @escaping @MainActor () -> UInt64 = MainThreadBudget.monotonicNanoseconds
   ) {
@@ -45,7 +46,7 @@ final class MainThreadBudget {
 
   /// Evicts samples that left the window, so it is a method rather than a computed property.
   /// Outside `measure`, its own main-thread time is charged to the rolling budget.
-  func isRollingBudgetExceeded() -> Bool {
+  package func isRollingBudgetExceeded() -> Bool {
     let entry = nowNanoseconds()
     let isExceeded = Double(rollingNanoseconds(at: entry)) > maxRollingNanoseconds
     if activeStart == nil {
@@ -54,7 +55,7 @@ final class MainThreadBudget {
     return isExceeded
   }
 
-  func measure<Value, Failure: Error>(
+  package func measure<Value, Failure: Error>(
     maxCallNanoseconds: UInt64,
     _ work: () throws(Failure) -> Value
   ) throws(Failure) -> (value: Value, report: Report) {
