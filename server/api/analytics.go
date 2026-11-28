@@ -17,6 +17,9 @@ type analyticsStore interface {
 	Insights(ctx context.Context, projectID string, q insightsQuery) (insightsResponse, error)
 	Funnel(ctx context.Context, projectID string, q funnelQuery) (funnelResponse, error)
 	Retention(ctx context.Context, projectID string, q retentionQuery) (retentionResponse, error)
+	Persons(ctx context.Context, projectID string, q personsQuery) (personsResponse, error)
+	Person(ctx context.Context, projectID, personID string) (personDetail, error)
+	PersonEvents(ctx context.Context, projectID, personID string, before *keysetCursor, limit int) (personEventsResponse, error)
 }
 
 type clickHouseAnalytics struct{ client rowReader }

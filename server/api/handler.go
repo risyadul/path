@@ -15,6 +15,7 @@ type api struct {
 	projects     projectStore
 	events       eventStore
 	analytics    analyticsStore
+	reports      reportStore
 	passwords    *passwordChecker
 	limiter      *loginLimiter
 	cookie       cookieConfig
@@ -43,6 +44,13 @@ func newHandler(a *api) http.Handler {
 	mux.HandleFunc("POST "+project+"/insights", a.requireMember(queryHandler[insightsRequest](a, a.analyticsInsights)))
 	mux.HandleFunc("POST "+project+"/funnels", a.requireMember(queryHandler[funnelRequest](a, a.analyticsFunnel)))
 	mux.HandleFunc("POST "+project+"/retention", a.requireMember(queryHandler[retentionRequest](a, a.analyticsRetention)))
+	mux.HandleFunc("GET "+project+"/persons", a.requireMember(a.persons))
+	mux.HandleFunc("GET "+project+"/persons/{personId}", a.requireMember(a.person))
+	mux.HandleFunc("GET "+project+"/persons/{personId}/events", a.requireMember(a.personEvents))
+	mux.HandleFunc("GET "+project+"/reports", a.requireMember(a.listReports))
+	mux.HandleFunc("POST "+project+"/reports", a.requireMember(a.createReport))
+	mux.HandleFunc("PUT "+project+"/reports/{reportId}", a.requireMember(a.updateReport))
+	mux.HandleFunc("DELETE "+project+"/reports/{reportId}", a.requireMember(a.deleteReport))
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeNotFound(w)
 	})

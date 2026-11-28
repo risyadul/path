@@ -7,46 +7,70 @@ import (
 	"strings"
 )
 
-// liveCursor marks the newest event a client has seen. Order follows
-// ClickHouse's (received_at, event_id) tuple ordering.
+// Cursors are opaque base64url strings of "<version>:<millis>:<uuid>". The
+// version names the cursor kind so a cursor from one endpoint never decodes
+// at another. Order follows ClickHouse's (time, UUID) tuple ordering.
+const (
+	liveCursorVersion        = "1"  // (received_at, event_id) of live events
+	personCursorVersion      = "p1" // (last_seen, person_id) of the persons list
+	personEventCursorVersion = "e1" // (timestamp, event_id) of a person's events
+)
+
+// liveCursor marks the newest event a client has seen.
 type liveCursor struct {
 	receivedAtMs int64
 	eventID      string
 }
 
+// keysetCursor is the position after which a newest-first page continues.
+type keysetCursor struct {
+	millis int64
+	id     string
+}
+
 var errInvalidCursor = errors.New("invalid cursor")
 
-const cursorVersion = "1"
-
-// Upper bound for received_at in milliseconds (year 2300) keeps decoded values sane.
+// Upper bound for cursor times in milliseconds (year 2300) keeps decoded values sane.
 const maxCursorMillis = 10_413_792_000_000
 
-func (c liveCursor) encode() string {
-	raw := cursorVersion + ":" + strconv.FormatInt(c.receivedAtMs, 10) + ":" + c.eventID
+func encodeCursor(version string, millis int64, id string) string {
+	raw := version + ":" + strconv.FormatInt(millis, 10) + ":" + id
 	return base64.RawURLEncoding.EncodeToString([]byte(raw))
 }
 
-func decodeCursor(value string) (liveCursor, error) {
+func decodeCursorVersion(version, value string) (keysetCursor, error) {
 	if len(value) > 128 {
-		return liveCursor{}, errInvalidCursor
+		return keysetCursor{}, errInvalidCursor
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(value)
 	if err != nil {
-		return liveCursor{}, errInvalidCursor
+		return keysetCursor{}, errInvalidCursor
 	}
 	parts := strings.Split(string(raw), ":")
-	if len(parts) != 3 || parts[0] != cursorVersion {
-		return liveCursor{}, errInvalidCursor
+	if len(parts) != 3 || parts[0] != version {
+		return keysetCursor{}, errInvalidCursor
 	}
 	millis, err := strconv.ParseInt(parts[1], 10, 64)
 	if err != nil || millis < 0 || millis > maxCursorMillis {
-		return liveCursor{}, errInvalidCursor
+		return keysetCursor{}, errInvalidCursor
 	}
-	eventID, ok := canonicalUUID(parts[2])
+	id, ok := canonicalUUID(parts[2])
 	if !ok {
-		return liveCursor{}, errInvalidCursor
+		return keysetCursor{}, errInvalidCursor
 	}
-	return liveCursor{receivedAtMs: millis, eventID: eventID}, nil
+	return keysetCursor{millis: millis, id: id}, nil
+}
+
+func (c liveCursor) encode() string {
+	return encodeCursor(liveCursorVersion, c.receivedAtMs, c.eventID)
+}
+
+func decodeCursor(value string) (liveCursor, error) {
+	c, err := decodeCursorVersion(liveCursorVersion, value)
+	if err != nil {
+		return liveCursor{}, err
+	}
+	return liveCursor{receivedAtMs: c.millis, eventID: c.id}, nil
 }
 
 // canonicalUUID accepts the 8-4-4-4-12 hex form and returns it in lowercase.

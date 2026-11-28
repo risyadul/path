@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 )
@@ -15,6 +16,8 @@ func TestAnalyticsEndpoints(t *testing.T) {
 	insights := `{"date_from":"2026-11-01","date_to":"2026-11-29","granularity":"day","series":[{"event":"Order Created","measure":"uniques"}],"compare":true}`
 	funnel := `{"date_from":"2026-11-01","date_to":"2026-11-29","steps":[{"event":"a"},{"event":"b"}],"window_seconds":60}`
 	retention := `{"date_from":"2026-11-01","date_to":"2026-11-29","start_event":"a","return_event":"b","period":"week","periods":4}`
+	persons := encodeCursor(personCursorVersion, 7, testPersonID)
+	before := encodeCursor(personEventCursorVersion, 9, testPersonID)
 	tests := []struct {
 		name     string
 		method   string
@@ -35,6 +38,14 @@ func TestAnalyticsEndpoints(t *testing.T) {
 		{"event names limit", "GET", "/event-names?limit=501", "", 400, "", "1 to 500"},
 		{"event names search", "GET", "/event-names?search=" + strings.Repeat("s", 256), "", 400, "", "search"},
 		{"property keys", "GET", "/property-keys?event=Order+Created", "", 200, "PropertyKeys", `"keys":[{"key":"plan","kind":"property"}]`},
+		{"persons", "GET", "/persons?search=u-1&limit=10&cursor=" + persons, "", 200, "Persons", `"next_cursor":null`},
+		{"persons cursor", "GET", "/persons?cursor=" + before, "", 400, "", "invalid_cursor"},
+		{"persons limit", "GET", "/persons?limit=0", "", 400, "", "1 to 200"},
+		{"person", "GET", "/persons/" + strings.ToUpper(testPersonID), "", 200, "Person", `"person_id":"` + testPersonID + `"`},
+		{"unknown person", "GET", "/persons/" + otherProject, "", 404, "", "not_found"},
+		{"invalid person ID", "GET", "/persons/42", "", 404, "", "not_found"},
+		{"person events", "GET", "/persons/" + testPersonID + "/events?limit=3&before=" + before, "", 200, "PersonEvents", `"events":[]`},
+		{"person events cursor", "GET", "/persons/" + testPersonID + "/events?before=" + persons, "", 400, "", "invalid_cursor"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -55,6 +66,10 @@ func TestAnalyticsEndpoints(t *testing.T) {
 	if !q.Compare || q.rng.days() != 29 || q.Series[0].Measure != measureUniques {
 		t.Fatalf("insights query reached the store as %+v", q)
 	}
+	server.do(request{method: "GET", path: projectPath + "/persons?search=u-1&limit=10&cursor=" + persons, cookie: cookie})
+	if p := server.analytics.last.(personsQuery); p.search != "u-1" || p.limit != 10 || p.cursor == nil || p.cursor.millis != 7 {
+		t.Fatalf("persons query reached the store as %+v", p)
+	}
 }
 
 func TestAnalyticsAccess(t *testing.T) {
@@ -73,7 +88,7 @@ func TestAnalyticsAccess(t *testing.T) {
 			t.Fatalf("%s for a non-member returned HTTP %d and reached %q", path, response.Code, server.analytics.lastCall)
 		}
 	}
-	for _, path := range []string{"/event-names", "/property-keys"} {
+	for _, path := range []string{"/event-names", "/property-keys", "/persons", "/persons/" + testPersonID, "/reports"} {
 		response := server.do(request{method: "GET", path: "/api/v1/projects/" + otherProject + path, cookie: cookie})
 		if response.Code != 404 {
 			t.Fatalf("%s for a non-member returned HTTP %d", path, response.Code)
@@ -103,5 +118,46 @@ func TestAnalyticsQueryErrors(t *testing.T) {
 			failure.Code != test.code || strings.Contains(response.Body.String(), "DB::Exception") {
 			t.Fatalf("%v: got HTTP %d %s", test.err, response.Code, response.Body)
 		}
+	}
+}
+
+func TestSavedReportsEndpoints(t *testing.T) {
+	server := newTestServer(t)
+	cookie := server.login(t)
+	reports := projectPath + "/reports"
+
+	created := server.do(request{method: "POST", path: reports, cookie: cookie, csrf: true,
+		body: `{"name":"Orders","kind":"insights","query":{"granularity":"day"}}`})
+	var report savedReport
+	if created.Code != http.StatusCreated || json.Unmarshal(created.Body.Bytes(), &report) != nil || report.Name != "Orders" {
+		t.Fatalf("create returned HTTP %d %s", created.Code, created.Body)
+	}
+	tests := []struct {
+		name   string
+		method string
+		path   string
+		body   string
+		csrf   bool
+		status int
+	}{
+		{"list", "GET", reports, "", false, 200},
+		{"invalid kind", "POST", reports, `{"name":"x","kind":"heatmaps","query":{}}`, true, 400},
+		{"query not an object", "POST", reports, `{"name":"x","kind":"insights","query":"day"}`, true, 400},
+		{"create without CSRF", "POST", reports, `{"name":"x","kind":"insights","query":{}}`, false, 403},
+		{"update", "PUT", reports + "/" + report.ID, `{"name":"Renamed","kind":"funnels","query":{}}`, true, 200},
+		{"update unknown", "PUT", reports + "/" + testPersonID, `{"name":"x","kind":"funnels","query":{}}`, true, 404},
+		{"update invalid ID", "PUT", reports + "/nope", `{"name":"x","kind":"funnels","query":{}}`, true, 404},
+		{"update other project", "PUT", "/api/v1/projects/" + otherProject + "/reports/" + report.ID, `{"name":"x","kind":"funnels","query":{}}`, true, 404},
+		{"delete without CSRF", "DELETE", reports + "/" + report.ID, "", false, 403},
+		{"delete", "DELETE", reports + "/" + report.ID, "", true, 204},
+		{"delete again", "DELETE", reports + "/" + report.ID, "", true, 404},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			response := server.do(request{method: test.method, path: test.path, body: test.body, cookie: cookie, csrf: test.csrf})
+			if response.Code != test.status {
+				t.Fatalf("got HTTP %d %s, want %d", response.Code, response.Body, test.status)
+			}
+		})
 	}
 }

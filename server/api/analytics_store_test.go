@@ -170,6 +170,71 @@ func TestRetentionStoreListsEveryCohort(t *testing.T) {
 	}
 }
 
+func TestPersonsStorePages(t *testing.T) {
+	reader := &lockedReader{results: []sqlResult{{"GROUP BY pid", []string{
+		`{"person_id":"00000000-0000-4000-8000-000000000009","user_id_latest":"u9","first_seen_ms":1000,"last_seen_ms":3000,"event_count":2}`,
+		`{"person_id":"00000000-0000-4000-8000-000000000008","user_id_latest":null,"first_seen_ms":1000,"last_seen_ms":2000,"event_count":1}`,
+		`{"person_id":"00000000-0000-4000-8000-000000000007","user_id_latest":"u7","first_seen_ms":1000,"last_seen_ms":1000,"event_count":5}`,
+	}}}}
+	result, err := clickHouseAnalytics{client: reader}.Persons(t.Context(), testProjectID, personsQuery{limit: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Persons) != 2 || result.NextCursor == nil || result.Persons[1].UserID != nil ||
+		result.Persons[0].LastSeen != "1970-01-01T00:00:03.000Z" {
+		t.Fatalf("persons %+v", result)
+	}
+	next, err := decodeCursorVersion(personCursorVersion, *result.NextCursor)
+	if err != nil || next != (keysetCursor{millis: 2000, id: "00000000-0000-4000-8000-000000000008"}) {
+		t.Fatalf("next cursor %+v, %v", next, err)
+	}
+	last, _ := clickHouseAnalytics{client: reader}.Persons(t.Context(), testProjectID, personsQuery{limit: 3})
+	if last.NextCursor != nil || len(last.Persons) != 3 {
+		t.Fatalf("last page %+v", last)
+	}
+}
+
+func TestPersonStoreFollowsMerges(t *testing.T) {
+	const anon, canonical, other = "00000000-0000-4000-8000-000000000070", "00000000-0000-4000-8000-000000000007",
+		"00000000-0000-4000-8000-000000000071"
+	reader := &scriptedReader{results: [][]string{
+		// The requested anonymous person was merged into the canonical one ...
+		{`{"source_id":"` + anon + `","canonical_id":"` + canonical + `"}`},
+		// ... which also absorbed another anonymous person.
+		{`{"source_id":"` + anon + `","canonical_id":"` + canonical + `"}`, `{"source_id":"` + other + `","canonical_id":"` + canonical + `"}`},
+		{networkRow, autocaptureRow, autocaptureRow},
+	}}
+	result, err := clickHouseAnalytics{client: reader}.PersonEvents(t.Context(), testProjectID, anon, nil, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reader.queries[2].Params["person_ids"] != "['"+canonical+"','"+anon+"','"+other+"']" || reader.queries[2].Params["limit"] != "3" {
+		t.Fatalf("events read for %v", reader.queries[2].Params)
+	}
+	if len(result.Events) != 2 || result.Events[0].PersonID != canonical || result.NextCursor == nil {
+		t.Fatalf("events %+v", result)
+	}
+	next, _ := decodeCursorVersion(personEventCursorVersion, *result.NextCursor)
+	if next != (keysetCursor{millis: 1795000000123, id: "019bc460-d00a-7000-8000-000000000000"}) {
+		t.Fatalf("next cursor %+v", next)
+	}
+
+	missing := &scriptedReader{results: [][]string{{}, {`{"event_count":0}`}}}
+	if _, err := (clickHouseAnalytics{client: missing}).Person(t.Context(), testProjectID, canonical); err != errNotFound {
+		t.Fatalf("person without events: got %v, want errNotFound", err)
+	}
+	detail := &scriptedReader{results: [][]string{{}, {`{"user_id_latest":"u7","anonymous_ids":["a"],"first_seen_ms":0,"last_seen_ms":5,` +
+		`"event_count":5,"identify_properties":"{\"email_domain\":\"example.com\"}","os_name":"Android","app_version":"5.2.0"}`}}}
+	found, err := clickHouseAnalytics{client: detail}.Person(t.Context(), testProjectID, canonical)
+	if err != nil || found.PersonID != canonical || string(found.Properties) != `{"email_domain":"example.com"}` ||
+		*found.LastContext.OS.Name != "Android" || *found.LastContext.App.Version != "5.2.0" || found.LastContext.Device.Model != nil {
+		t.Fatalf("person detail %+v, %v", found, err)
+	}
+	if detail.queries[1].Params["person_ids"] != "['"+canonical+"']" {
+		t.Fatalf("detail read for %v", detail.queries[1].Params)
+	}
+}
+
 func TestPickerStores(t *testing.T) {
 	reader := &lockedReader{results: []sqlResult{
 		{"GROUP BY event", []string{`{"event":"Order Created","event_type":"track","count_30d":12,"last_seen_ms":1795000000000}`}},

@@ -118,8 +118,13 @@ func TestGoldenRetentionSQL(t *testing.T) {
 	}
 }
 
-func TestGoldenPickersSQL(t *testing.T) {
-	sql, params := buildEventNamesSQL(testProjectID, hostile, 25)
+func TestGoldenPersonsAndPickersSQL(t *testing.T) {
+	sql, params := buildPersonsSQL(testProjectID, personsQuery{search: hostile, limit: 50,
+		cursor: &keysetCursor{millis: 1_795_000_000_000, id: "019bc460-0000-7000-8000-0000000000aa"}})
+	assertNoInterpolation(t, sql, params)
+	checkGolden(t, "persons", sql, params)
+
+	sql, params = buildEventNamesSQL(testProjectID, hostile, 25)
 	assertNoInterpolation(t, sql, params)
 	checkGolden(t, "event_names", sql, params)
 
@@ -127,6 +132,7 @@ func TestGoldenPickersSQL(t *testing.T) {
 	assertNoInterpolation(t, sql, params)
 	checkGolden(t, "property_keys", sql, params)
 
+	checkGolden(t, "person_events", personEventsSQL(true), nil)
 	checkGolden(t, "live_after", liveSQL(true), nil)
 }
 

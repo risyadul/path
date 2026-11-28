@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -20,6 +22,7 @@ const (
 	testPassword  = "correct horse battery staple"
 	testProjectID = "22222222-2222-4222-8222-222222222222"
 	otherProject  = "33333333-3333-4333-8333-333333333333"
+	testPersonID  = "55555555-5555-4555-8555-555555555555"
 )
 
 var testHashParams = password.Params{MemoryKiB: 64, Passes: 1, Lanes: 1}
@@ -155,11 +158,76 @@ func (f *fakeAnalytics) Retention(_ context.Context, _ string, q retentionQuery)
 	return retentionResponse{Cohorts: []retentionCohort{}}, f.record("Retention", q)
 }
 
+func (f *fakeAnalytics) Persons(_ context.Context, _ string, q personsQuery) (personsResponse, error) {
+	return personsResponse{Persons: []personSummary{}}, f.record("Persons", q)
+}
+
+func (f *fakeAnalytics) Person(_ context.Context, _ string, personID string) (personDetail, error) {
+	if personID != testPersonID {
+		return personDetail{}, errNotFound
+	}
+	return personDetail{PersonID: personID, AnonymousIDs: []string{}, Properties: json.RawMessage(`{}`)}, f.record("Person", personID)
+}
+
+func (f *fakeAnalytics) PersonEvents(_ context.Context, _ string, personID string, before *keysetCursor, limit int) (personEventsResponse, error) {
+	return personEventsResponse{Events: []event{}}, f.record("PersonEvents", [3]any{personID, before, limit})
+}
+
+// fakeReports keeps saved reports in memory, keyed by project and report ID.
+type fakeReports struct {
+	mu      sync.Mutex
+	reports map[string]savedReport
+	next    int
+}
+
+func (f *fakeReports) ListReports(_ context.Context, projectID string) ([]savedReport, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	list := []savedReport{}
+	for key, r := range f.reports {
+		if strings.HasPrefix(key, projectID+"/") {
+			list = append(list, r)
+		}
+	}
+	return list, nil
+}
+
+func (f *fakeReports) CreateReport(_ context.Context, projectID, _ string, in reportInput) (savedReport, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.next++
+	r := savedReport{ID: fmt.Sprintf("44444444-4444-4444-8444-%012d", f.next), Name: in.Name, Kind: in.Kind, Query: in.Query}
+	f.reports[projectID+"/"+r.ID] = r
+	return r, nil
+}
+
+func (f *fakeReports) UpdateReport(_ context.Context, projectID, reportID string, in reportInput) (savedReport, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.reports[projectID+"/"+reportID]; !ok {
+		return savedReport{}, errNotFound
+	}
+	r := savedReport{ID: reportID, Name: in.Name, Kind: in.Kind, Query: in.Query}
+	f.reports[projectID+"/"+reportID] = r
+	return r, nil
+}
+
+func (f *fakeReports) DeleteReport(_ context.Context, projectID, reportID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.reports[projectID+"/"+reportID]; !ok {
+		return errNotFound
+	}
+	delete(f.reports, projectID+"/"+reportID)
+	return nil
+}
+
 type testServer struct {
 	handler   http.Handler
 	auth      *fakeAuthStore
 	events    *fakeEventStore
 	analytics *fakeAnalytics
+	reports   *fakeReports
 	clock     *fakeClock
 }
 
@@ -177,6 +245,7 @@ func newTestServer(t *testing.T) *testServer {
 	auth := &fakeAuthStore{hash: hash, sessions: map[string]session{}}
 	events := &fakeEventStore{detail: map[string]event{}}
 	analytics := &fakeAnalytics{}
+	reports := &fakeReports{reports: map[string]savedReport{}}
 	ok := func(context.Context) error { return nil }
 	handler := newHandler(&api{
 		logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -184,6 +253,7 @@ func newTestServer(t *testing.T) *testServer {
 		projects:   fakeProjectStore{},
 		events:     events,
 		analytics:  analytics,
+		reports:    reports,
 		passwords:  checker,
 		limiter:    newLoginLimiter(clock.now),
 		cookie:     cookieConfig{},
@@ -191,7 +261,7 @@ func newTestServer(t *testing.T) *testServer {
 		clickHouse: ok,
 		postgres:   ok,
 	})
-	return &testServer{handler: handler, auth: auth, events: events, analytics: analytics, clock: clock}
+	return &testServer{handler: handler, auth: auth, events: events, analytics: analytics, reports: reports, clock: clock}
 }
 
 type request struct {

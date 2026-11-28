@@ -132,3 +132,46 @@ func TestDateRanges(t *testing.T) {
 		}
 	}
 }
+
+func TestReportValidation(t *testing.T) {
+	tests := []struct {
+		in   reportInput
+		want string
+	}{
+		{reportInput{Name: "  Orders  ", Kind: "insights", Query: json.RawMessage(` {"a":1} `)}, ""},
+		{reportInput{Name: " ", Kind: "insights", Query: json.RawMessage(`{}`)}, "name"},
+		{reportInput{Name: strings.Repeat("n", 201), Kind: "insights", Query: json.RawMessage(`{}`)}, "name"},
+		{reportInput{Name: "x", Kind: "heatmaps", Query: json.RawMessage(`{}`)}, "kind"},
+		{reportInput{Name: "x", Kind: "funnels", Query: json.RawMessage(`[1]`)}, "JSON object"},
+		{reportInput{Name: "x", Kind: "funnels"}, "JSON object"},
+		{reportInput{Name: "x", Kind: "retention", Query: json.RawMessage(`{"a":"` + strings.Repeat("q", 32<<10) + `"}`)}, "at most"},
+	}
+	for _, test := range tests {
+		got, err := test.in.validate()
+		if test.want == "" {
+			if err != nil || got.Name != "Orders" || string(got.Query) != `{"a":1}` {
+				t.Fatalf("valid input: %+v, %v", got, err)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), test.want) {
+			t.Errorf("%+v: got %v, want %q", test.in.Name, err, test.want)
+		}
+	}
+}
+
+func TestCursorVersionsDoNotCross(t *testing.T) {
+	const id = "019bc460-d002-7000-8000-000000000000"
+	persons := encodeCursor(personCursorVersion, 5, id)
+	events := encodeCursor(personEventCursorVersion, 5, id)
+	live := liveCursor{receivedAtMs: 5, eventID: id}.encode()
+	if got, err := decodeCursorVersion(personCursorVersion, persons); err != nil || got != (keysetCursor{millis: 5, id: id}) {
+		t.Fatalf("persons cursor round trip: %+v, %v", got, err)
+	}
+	for _, pair := range [][2]string{{personCursorVersion, events}, {personCursorVersion, live}, {personEventCursorVersion, persons},
+		{liveCursorVersion, persons}} {
+		if _, err := decodeCursorVersion(pair[0], pair[1]); err == nil {
+			t.Errorf("a %s cursor accepted %q", pair[0], pair[1])
+		}
+	}
+}

@@ -21,7 +21,7 @@ ClickHouse HTTP (8123), Postgres (5432), and MinIO S3 (9000) are reachable on th
 
 The ClickHouse migration user uses SHA-256 authentication and accepts connections from the migrator's fixed IP or IPv4 loopback. The migrator provisions `path_ingest` for inserts and `path_query` for read-only queries. Each account accepts connections only from its service's fixed IPv4 address. The query profile caps each query at 15 seconds and 512 MiB.
 
-The migrator uses the Postgres admin credentials to create the API's `path_api` login. Set a separate `POSTGRES_API_PASSWORD` in `deploy/.env`. The login can read `users`, `projects` and `members`, and read and write `sessions`. It has no access to `write_keys` and cannot create schema objects. Postgres and MinIO each have a 512 MiB container memory limit. The migrator and HAProxy each have a 128 MiB limit.
+The migrator uses the Postgres admin credentials to create the API's `path_api` login. Set a separate `POSTGRES_API_PASSWORD` in `deploy/.env`. The login can read `users`, `projects` and `members`, and read and write `sessions` and `saved_reports`. It has no access to `write_keys` and cannot create schema objects. Postgres and MinIO each have a 512 MiB container memory limit. The migrator and HAProxy each have a 128 MiB limit.
 
 ## Dashboard and API
 
@@ -31,7 +31,7 @@ Set `PATH_BOOTSTRAP_ADMIN_EMAIL` and `PATH_BOOTSTRAP_ADMIN_PASSWORD` (at least 1
 
 Signing in sets an HttpOnly, SameSite=Strict session cookie named `__Host-path_session` with a 14-day sliding expiry. Browsers accept it only over HTTPS. For plain-HTTP localhost, `deploy/.env.example` sets `PATH_INSECURE_COOKIES=1`, which names the cookie `path_session` and drops `Secure`. Never set it on a public deployment. The API rate-limits sign-in attempts per client address and failed attempts per email, in memory per API process. State-changing API requests must send `X-Path-CSRF: 1`. The endpoints are described in [`spec/openapi/api.v1.yaml`](../spec/openapi/api.v1.yaml).
 
-API reads from ClickHouse use bound query parameters, `readonly=2`, result row and byte caps, and a 10-second deadline. ClickHouse cancels a read when the API drops the request. The `path_query_limits` profile pins `max_execution_time` at 15 seconds as a server-side cap.
+API reads from ClickHouse use bound query parameters, `readonly=2`, result row and byte caps, and a 10-second `max_execution_time` plus a matching request deadline. ClickHouse cancels a read when the API drops the request. The `path_query_limits` profile lets a query lower `max_execution_time` but caps it at 15 seconds, and pins `readonly` and the 512 MiB memory limit. Analytics queries (insights, funnels, retention, persons) read `path.events` with `FINAL` so retried copies of an event count once, and resolve identity merges through the latest `person_overrides` row. A query that hits a time, memory or result limit returns HTTP 422 `query_too_expensive`.
 
 The migrator also creates the collector's `path_collector` login with `POSTGRES_COLLECTOR_PASSWORD`. That role can only read `write_keys` and holds at most four connections. Server images build from the repository root because `server/go.mod` uses the local `spec` module; the root `.dockerignore` sends only `server/` and `spec/`.
 

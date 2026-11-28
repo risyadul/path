@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -417,6 +418,101 @@ func TestComposeAnalyticsFixture(t *testing.T) {
 		}
 	})
 
+	t.Run("persons", func(t *testing.T) {
+		api.t = t
+		type summary struct {
+			PersonID   string  `json:"person_id"`
+			UserID     *string `json:"user_id"`
+			EventCount uint64  `json:"event_count"`
+		}
+		var order []summary
+		cursor := ""
+		for page := 0; page < 4; page++ {
+			var body struct {
+				Persons    []summary `json:"persons"`
+				NextCursor *string   `json:"next_cursor"`
+			}
+			api.get("/persons?limit=4"+cursor, &body)
+			order = append(order, body.Persons...)
+			if body.NextCursor == nil {
+				break
+			}
+			cursor = "&cursor=" + url.QueryEscape(*body.NextCursor)
+		}
+		// Newest last_seen first: P9 11-16 00:10, P8 11-12 20:00, P7 11-12 09:00, P6 11-10 12:45,
+		// P5 11-06 14:02, P4 11-05 09:00, P3 11-04 13:00, P1 11-02 10:30, P2 11-02 09:10, P10 11-02 00:30.
+		wantOrder := []int{9, 8, 7, 6, 5, 4, 3, 1, 2, 10}
+		if len(order) != len(wantOrder) {
+			t.Fatalf("persons = %+v", order)
+		}
+		for i, n := range wantOrder {
+			if order[i].PersonID != person(n) {
+				t.Fatalf("person %d = %s, want P%d", i, order[i].PersonID, n)
+			}
+		}
+		// P7 holds A7's two events and U7's three; P5's duplicate counts once.
+		if order[2].EventCount != 5 || order[2].UserID == nil || *order[2].UserID != "u7" || order[4].EventCount != 2 {
+			t.Fatalf("P7 = %+v, P5 = %+v", order[2], order[4])
+		}
+
+		var search struct {
+			Persons []summary `json:"persons"`
+		}
+		api.get("/persons?search="+anonymous(7), &search)
+		if len(search.Persons) != 1 || search.Persons[0].PersonID != person(7) {
+			t.Fatalf("search by A7's anonymous ID = %+v", search.Persons)
+		}
+
+		var detail struct {
+			PersonID     string            `json:"person_id"`
+			UserID       string            `json:"user_id"`
+			AnonymousIDs []string          `json:"anonymous_ids"`
+			EventCount   uint64            `json:"event_count"`
+			FirstSeen    string            `json:"first_seen"`
+			Properties   map[string]string `json:"properties"`
+			LastContext  struct {
+				OS struct {
+					Name string `json:"name"`
+				} `json:"os"`
+			} `json:"last_context"`
+		}
+		// Asking for the merged anonymous person returns the canonical one.
+		api.get("/persons/"+person(70), &detail)
+		if detail.PersonID != person(7) || detail.UserID != "u7" || detail.EventCount != 5 || detail.FirstSeen != "2026-11-11T07:00:00.000Z" ||
+			!reflect.DeepEqual(detail.AnonymousIDs, []string{anonymous(7)}) || detail.Properties["email_domain"] != "example.com" ||
+			detail.LastContext.OS.Name != "Android" {
+			t.Fatalf("person detail = %+v", detail)
+		}
+
+		var names []string
+		before := ""
+		for page := 0; page < 4; page++ {
+			var body struct {
+				Events []struct {
+					Event    string `json:"event"`
+					PersonID string `json:"person_id"`
+				} `json:"events"`
+				NextCursor *string `json:"next_cursor"`
+			}
+			api.get("/persons/"+person(7)+"/events?limit=2"+before, &body)
+			for _, e := range body.Events {
+				if e.PersonID != person(7) {
+					t.Fatalf("event person %s, want the canonical person", e.PersonID)
+				}
+				names = append(names, e.Event)
+			}
+			if body.NextCursor == nil {
+				break
+			}
+			before = "&before=" + url.QueryEscape(*body.NextCursor)
+		}
+		wantNames := []string{"Product Viewed", "Order Created", "$identify", "Product Viewed", "App Opened"}
+		if !reflect.DeepEqual(names, wantNames) {
+			t.Fatalf("P7 events newest first = %v, want %v", names, wantNames)
+		}
+		api.expect("GET", "/persons/"+person(555), "", http.StatusNotFound, nil)
+	})
+
 	t.Run("pickers", func(t *testing.T) {
 		api.t = t
 		// Picker counts cover the last 30 days, which do not include the 2026-11 fixture when
@@ -451,4 +547,43 @@ func TestComposeAnalyticsFixture(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestComposeSavedReports(t *testing.T) {
+	projectID, otherID := newUUID(t), newUUID(t)
+	api := newAnalyticsClient(t, projectID)
+	email, _ := bootstrapAdmin(t)
+	seedProject(t, otherID, email, false)
+
+	type report struct {
+		ID    string          `json:"id"`
+		Name  string          `json:"name"`
+		Kind  string          `json:"kind"`
+		Query json.RawMessage `json:"query"`
+	}
+	var created report
+	api.expect("POST", "/reports", `{"name":" Weekly orders ","kind":"insights","query":{"granularity":"week"}}`, http.StatusCreated, &created)
+	if created.Name != "Weekly orders" || created.Kind != "insights" || !strings.Contains(string(created.Query), `"week"`) {
+		t.Fatalf("created %+v", created)
+	}
+	var updated report
+	api.expect("PUT", "/reports/"+created.ID, `{"name":"Checkout funnel","kind":"funnels","query":{"steps":[]}}`, http.StatusOK, &updated)
+	if updated.ID != created.ID || updated.Kind != "funnels" {
+		t.Fatalf("updated %+v", updated)
+	}
+	var list struct {
+		Reports []report `json:"reports"`
+	}
+	api.get("/reports", &list)
+	if len(list.Reports) != 1 || list.Reports[0].Name != "Checkout funnel" {
+		t.Fatalf("reports %+v", list.Reports)
+	}
+	api.expect("POST", "/reports", `{"name":"x","kind":"heatmaps","query":{}}`, http.StatusBadRequest, nil)
+
+	status, _, _ := apiCall(t, api.client, "DELETE", strings.Replace(api.base, projectID, otherID, 1)+"/reports/"+created.ID, api.cookie, "", true)
+	if status != http.StatusNotFound {
+		t.Fatalf("delete through a project without membership returned HTTP %d", status)
+	}
+	api.expect("DELETE", "/reports/"+created.ID, "", http.StatusNoContent, nil)
+	api.expect("DELETE", "/reports/"+created.ID, "", http.StatusNotFound, nil)
 }
