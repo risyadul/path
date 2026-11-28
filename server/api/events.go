@@ -71,12 +71,17 @@ func (a *api) liveEvents(w http.ResponseWriter, r *http.Request, _ user, project
 	}
 	response := liveEventsResponse{Events: events}
 	switch {
+	case after != nil:
+		// Ascending: the last event is the newest. Overlap events at or before
+		// the cursor never move it backwards.
+		next := after.encode()
+		if last := len(events) - 1; last >= 0 && events[last].afterCursor {
+			next = liveCursor{receivedAtMs: events[last].receivedAtMs, eventID: events[last].EventID}.encode()
+		}
+		response.NextCursor = &next
 	case len(events) > 0:
 		next := liveCursor{receivedAtMs: events[0].receivedAtMs, eventID: events[0].EventID}.encode()
 		response.NextCursor = &next
-	case after != nil:
-		same := after.encode()
-		response.NextCursor = &same
 	}
 	writeJSON(w, http.StatusOK, response)
 }

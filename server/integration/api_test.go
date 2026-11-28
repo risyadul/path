@@ -82,18 +82,27 @@ func TestComposeDashboardLiveEvents(t *testing.T) {
 		t.Fatalf("element mapping: %s / %s", first.Events[0].Element, first.Events[1].Element)
 	}
 
-	var empty liveResponse
-	getJSON(t, client, livePath+"?after="+*first.NextCursor, cookie, http.StatusOK, &empty)
-	if len(empty.Events) != 0 || empty.NextCursor == nil || *empty.NextCursor != *first.NextCursor {
-		t.Fatalf("poll without new events = %+v", empty)
+	// With a cursor, events from the 5 s before it come back again (ascending) and the
+	// cursor stays put until something newer arrives. Clients dedupe by event_id.
+	var overlap liveResponse
+	getJSON(t, client, livePath+"?after="+*first.NextCursor, cookie, http.StatusOK, &overlap)
+	if len(overlap.Events) != 2 || overlap.Events[0].EventID != older || overlap.Events[1].EventID != newer ||
+		overlap.NextCursor == nil || *overlap.NextCursor != *first.NextCursor {
+		t.Fatalf("poll without new events = %+v", overlap)
 	}
 
 	latest := newUUID(t)
 	seedEvents(t, []map[string]any{eventRow(projectID, latest, "Paid", time.Now().UTC(), nil)})
 	var next liveResponse
 	getJSON(t, client, livePath+"?limit=10&after="+*first.NextCursor, cookie, http.StatusOK, &next)
-	if len(next.Events) != 1 || next.Events[0].EventID != latest || *next.NextCursor == *first.NextCursor {
+	if len(next.Events) != 3 || next.Events[2].EventID != latest || *next.NextCursor == *first.NextCursor {
 		t.Fatalf("poll after a new event = %+v", next)
+	}
+	// A limit smaller than the overlap still returns the new event first.
+	var progress liveResponse
+	getJSON(t, client, livePath+"?limit=1&after="+*first.NextCursor, cookie, http.StatusOK, &progress)
+	if len(progress.Events) != 1 || progress.Events[0].EventID != latest || *progress.NextCursor != *next.NextCursor {
+		t.Fatalf("poll with limit 1 = %+v", progress)
 	}
 
 	var detail struct {

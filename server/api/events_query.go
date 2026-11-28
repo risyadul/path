@@ -32,11 +32,15 @@ const (
 	liveTimestampWindow = "INTERVAL 8 DAY"
 )
 
-// queryTimeout bounds each API read. path_query's settings profile pins
-// max_execution_time = 15 CONST, which rejects a lower per-query value, so the
-// API enforces 10 s with a deadline and ClickHouse cancels the query when the
-// HTTP request is dropped.
+// queryTimeout bounds each API read. ClickHouse stops a query at
+// max_execution_time; the 15 s profile maximum (migration 0004) is a
+// server-side cap, and the API's deadline cancels the HTTP request, which
+// cancels the query, in case ClickHouse does not stop in time.
 const queryTimeout = 10 * time.Second
+
+// liveOverlapMillis re-reads events received shortly before the cursor, which
+// async inserts can make visible after newer rows were already returned.
+const liveOverlapMillis = 5000
 
 // querySettings apply to every API read. The settings profile also pins
 // readonly and caps memory.
@@ -44,11 +48,17 @@ func querySettings(maxRows int, maxBytes int64) map[string]string {
 	return map[string]string{
 		"readonly": "2",
 		"cancel_http_readonly_queries_on_client_close": "1",
-		"max_result_rows":                         strconv.Itoa(maxRows),
-		"max_result_bytes":                        strconv.FormatInt(maxBytes, 10),
-		"result_overflow_mode":                    "throw",
-		"output_format_json_quote_64bit_integers": "0",
+		"max_execution_time":                           strconv.Itoa(int(queryTimeout / time.Second)),
+		"timeout_overflow_mode":                        "throw",
+		"max_result_rows":                              strconv.Itoa(maxRows),
+		"max_result_bytes":                             strconv.FormatInt(maxBytes, 10),
+		"result_overflow_mode":                         "throw",
+		"output_format_json_quote_64bit_integers":      "0",
 	}
+}
+
+func readQuery(sql string, params map[string]string, maxRows int, maxBytes int64) clickhouse.ReadQuery {
+	return clickhouse.ReadQuery{SQL: sql, Params: params, Settings: querySettings(maxRows, maxBytes), MaxResponseBytes: maxBytes}
 }
 
 // JSONEachRow prints UUIDs as strings. Aliases never reuse a column name:
@@ -74,20 +84,32 @@ const detailColumns = baseEventColumns + `, properties AS properties_json,
 	` + elementDetailColumns
 
 // ReplacingMergeTree may hold duplicate rows until merges run, so every query
-// keeps the newest copy of each event_id with LIMIT 1 BY.
+// keeps one copy of each event_id with LIMIT 1 BY.
+//
+// Without a cursor the newest events come first. With a cursor the query
+// re-reads a 5 s overlap before it and returns the oldest events ascending,
+// but events after the cursor take every slot they need first, so a poll
+// always moves forward even when the overlap alone exceeds the limit.
 func liveSQL(withCursor bool) string {
-	cursorFilter := ""
-	if withCursor {
-		cursorFilter = "\n  AND (received_at, event_id) > (fromUnixTimestamp64Milli({after_ms:Int64}, 'UTC'), {after_event_id:UUID})"
-	}
-	return `SELECT ` + liveColumns + `
+	const where = `
 FROM path.events
 WHERE project_id = {project_id:UUID}
   AND timestamp >= now64(3) - ` + liveTimestampWindow + `
-  AND received_at >= now64(3) - INTERVAL 24 HOUR` + cursorFilter + `
+  AND received_at >= now64(3) - INTERVAL 24 HOUR`
+	if !withCursor {
+		return `SELECT ` + liveColumns + where + `
 ORDER BY received_at DESC, event_id DESC
 LIMIT 1 BY event_id
 LIMIT {limit:UInt16}
+FORMAT JSONEachRow`
+	}
+	return `SELECT * FROM (SELECT ` + liveColumns + `,
+	toBool((received_at, event_id) > (fromUnixTimestamp64Milli({after_ms:Int64}, 'UTC'), {after_event_id:UUID})) AS after_cursor` + where + `
+  AND received_at > fromUnixTimestamp64Milli({overlap_ms:Int64}, 'UTC')
+ORDER BY after_cursor DESC, received_at ASC, event_id ASC
+LIMIT 1 BY event_id
+LIMIT {limit:UInt16})
+ORDER BY received_at_ms ASC, event_id ASC
 FORMAT JSONEachRow`
 }
 
@@ -116,14 +138,10 @@ func (s clickHouseEvents) LiveEvents(ctx context.Context, projectID string, afte
 	if after != nil {
 		params["after_ms"] = strconv.FormatInt(after.receivedAtMs, 10)
 		params["after_event_id"] = after.eventID
+		params["overlap_ms"] = strconv.FormatInt(max(after.receivedAtMs-liveOverlapMillis, 0), 10)
 	}
 	events := make([]event, 0, limit)
-	err := s.client.ReadRows(ctx, clickhouse.ReadQuery{
-		SQL:              liveSQL(after != nil),
-		Params:           params,
-		Settings:         querySettings(maxLiveLimit, liveMaxResponseBytes),
-		MaxResponseBytes: liveMaxResponseBytes,
-	}, func(raw json.RawMessage) error {
+	err := s.client.ReadRows(ctx, readQuery(liveSQL(after != nil), params, maxLiveLimit, liveMaxResponseBytes), func(raw json.RawMessage) error {
 		var row eventRow
 		if err := json.Unmarshal(raw, &row); err != nil {
 			return fmt.Errorf("decode event row: %w", err)
@@ -144,12 +162,7 @@ func (s clickHouseEvents) Event(ctx context.Context, projectID, eventID string) 
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	var found *event
-	err := s.client.ReadRows(ctx, clickhouse.ReadQuery{
-		SQL:              detailSQL,
-		Params:           map[string]string{"project_id": projectID, "event_id": eventID},
-		Settings:         querySettings(1, detailMaxResponseBytes),
-		MaxResponseBytes: detailMaxResponseBytes,
-	}, func(raw json.RawMessage) error {
+	err := s.client.ReadRows(ctx, readQuery(detailSQL, map[string]string{"project_id": projectID, "event_id": eventID}, 1, detailMaxResponseBytes), func(raw json.RawMessage) error {
 		var row eventRow
 		if err := json.Unmarshal(raw, &row); err != nil {
 			return fmt.Errorf("decode event row: %w", err)
@@ -190,13 +203,9 @@ func (s clickHouseEvents) resolvePersons(ctx context.Context, projectID string, 
 		return nil
 	}
 	canonical := make(map[string]string, len(quoted))
-	err := s.client.ReadRows(ctx, clickhouse.ReadQuery{
-		SQL: overridesSQL,
-		// Array parameters use ClickHouse literal syntax; every element was checked as a UUID above.
-		Params:           map[string]string{"project_id": projectID, "person_ids": "[" + strings.Join(quoted, ",") + "]"},
-		Settings:         querySettings(len(quoted), 1<<20),
-		MaxResponseBytes: 1 << 20,
-	}, func(raw json.RawMessage) error {
+	// Array parameters use ClickHouse literal syntax; every element was checked as a UUID above.
+	err := s.client.ReadRows(ctx, readQuery(overridesSQL,
+		map[string]string{"project_id": projectID, "person_ids": "[" + strings.Join(quoted, ",") + "]"}, len(quoted), 1<<20), func(raw json.RawMessage) error {
 		var row struct {
 			PersonID  string `json:"source_person_id"`
 			Canonical string `json:"canonical_person_id"`

@@ -18,6 +18,12 @@ func sampleEvent(id string, receivedAtMs int64) event {
 		ReceivedAt: formatMillis(receivedAtMs), Timestamp: formatMillis(receivedAtMs)}
 }
 
+func afterCursorEvent(id string, receivedAtMs int64) event {
+	e := sampleEvent(id, receivedAtMs)
+	e.afterCursor = true
+	return e
+}
+
 func TestLiveEvents(t *testing.T) {
 	server := newTestServer(t)
 	cookie := server.login(t)
@@ -38,6 +44,13 @@ func TestLiveEvents(t *testing.T) {
 		{"no events and no cursor", "?limit=200", nil, 200, 200, nil, nil},
 		{"no new events keeps the cursor", "?limit=1&after=" + incoming, nil, 200, 1,
 			&liveCursor{receivedAtMs: 1_795_000_000_000, eventID: liveEventA}, &incoming},
+		// Ascending with a cursor: overlap events never move the cursor back.
+		{"only overlap events keep the cursor", "?after=" + incoming, []event{sampleEvent(liveEventB, 1_794_999_998_000)}, 200, 100,
+			&liveCursor{receivedAtMs: 1_795_000_000_000, eventID: liveEventA}, &incoming},
+		{"newest new event moves the cursor", "?after=" + incoming,
+			[]event{sampleEvent(liveEventA, 1_795_000_000_000), afterCursorEvent(liveEventB, 1_795_000_000_900)}, 200, 100,
+			&liveCursor{receivedAtMs: 1_795_000_000_000, eventID: liveEventA},
+			new(liveCursor{receivedAtMs: 1_795_000_000_900, eventID: liveEventB}.encode())},
 		{"limit zero", "?limit=0", nil, 400, 0, nil, nil},
 		{"limit too large", "?limit=201", nil, 400, 0, nil, nil},
 		{"limit not a number", "?limit=ten", nil, 400, 0, nil, nil},

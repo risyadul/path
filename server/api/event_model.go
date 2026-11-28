@@ -26,6 +26,9 @@ type event struct {
 	Network             *networkCall    `json:"network"`
 
 	receivedAtMs int64
+	timestampMs  int64
+	// afterCursor is set on live rows newer than the request's cursor.
+	afterCursor bool
 }
 
 type eventScreen struct {
@@ -121,6 +124,7 @@ type eventRow struct {
 	NetworkPath         string   `json:"network_path"`
 	NetworkStatus       *int     `json:"network_status"`
 	NetworkDurationMs   *float64 `json:"network_duration_ms"`
+	AfterCursor         bool     `json:"after_cursor"`
 	elementRow
 }
 
@@ -152,6 +156,8 @@ func (row eventRow) toEvent(full bool) event {
 		},
 		Element:      row.elementRow.toElement(full),
 		receivedAtMs: row.ReceivedAtMs,
+		timestampMs:  row.TimestampMs,
+		afterCursor:  row.AfterCursor,
 	}
 	if row.NetworkMethod != "" {
 		e.Network = &networkCall{Method: row.NetworkMethod, Path: row.NetworkPath, Status: row.NetworkStatus, DurationMs: row.NetworkDurationMs}

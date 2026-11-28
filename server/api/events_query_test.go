@@ -64,8 +64,10 @@ func TestLiveEventsQuery(t *testing.T) {
 	}
 
 	live := reader.queries[0]
-	for _, want := range []string{"LIMIT 1 BY event_id", "(received_at, event_id) > (fromUnixTimestamp64Milli({after_ms:Int64}, 'UTC'), {after_event_id:UUID})",
-		"ORDER BY received_at DESC, event_id DESC", "project_id = {project_id:UUID}", "FORMAT JSONEachRow", "element_selector"} {
+	for _, want := range []string{"LIMIT 1 BY event_id", "(received_at, event_id) > (fromUnixTimestamp64Milli({after_ms:Int64}, 'UTC'), {after_event_id:UUID})) AS after_cursor",
+		"received_at > fromUnixTimestamp64Milli({overlap_ms:Int64}, 'UTC')",
+		"ORDER BY after_cursor DESC, received_at ASC, event_id ASC", "ORDER BY received_at_ms ASC, event_id ASC",
+		"project_id = {project_id:UUID}", "FORMAT JSONEachRow", "element_selector"} {
 		if !strings.Contains(live.SQL, want) {
 			t.Errorf("live SQL lacks %q", want)
 		}
@@ -77,11 +79,12 @@ func TestLiveEventsQuery(t *testing.T) {
 		t.Fatal("values were interpolated into SQL")
 	}
 	if live.Params["project_id"] != testProjectID || live.Params["limit"] != "50" || live.Params["after_ms"] != "1794999999000" ||
-		live.Params["after_event_id"] != after.eventID {
+		live.Params["after_event_id"] != after.eventID || live.Params["overlap_ms"] != "1794999994000" {
 		t.Fatalf("unexpected parameters %v", live.Params)
 	}
 	if live.Settings["readonly"] != "2" || live.Settings["cancel_http_readonly_queries_on_client_close"] != "1" ||
-		live.Settings["max_result_rows"] != "200" || live.Settings["result_overflow_mode"] != "throw" {
+		live.Settings["max_result_rows"] != "200" || live.Settings["result_overflow_mode"] != "throw" ||
+		live.Settings["max_execution_time"] != "10" || live.Settings["timeout_overflow_mode"] != "throw" {
 		t.Fatalf("unexpected settings %v", live.Settings)
 	}
 	if len(reader.deadlines) != 2 || reader.deadlines[0] > queryTimeout || reader.deadlines[0] < queryTimeout-time.Second {
@@ -124,6 +127,9 @@ func TestLiveEventsQueryWithoutCursor(t *testing.T) {
 	events, err := clickHouseEvents{client: reader}.LiveEvents(t.Context(), testProjectID, nil, 100)
 	if err != nil || len(events) != 0 || events == nil {
 		t.Fatalf("got %v, %v", events, err)
+	}
+	if !strings.Contains(reader.queries[0].SQL, "ORDER BY received_at DESC, event_id DESC") {
+		t.Fatal("live events without a cursor must come newest first")
 	}
 	if len(reader.queries) != 1 || strings.Contains(reader.queries[0].SQL, "after_ms") {
 		t.Fatal("query without a cursor filtered on one, or looked up overrides for no events")
