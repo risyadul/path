@@ -79,6 +79,25 @@ export const livePageSchema = z.looseObject({
 })
 export type LivePage = z.infer<typeof livePageSchema>
 
+const rawLivePageSchema = z.looseObject({
+  events: z.array(z.unknown()),
+  next_cursor: z.nullable(z.string()),
+})
+
+/**
+ * Decodes a live page, skipping individual events this dashboard cannot read
+ * (for example a new event type from a newer server) instead of failing the page.
+ */
+export function decodeLivePage(body: unknown): LivePage {
+  const page = rawLivePageSchema.parse(body)
+  const events: PathEvent[] = []
+  for (const candidate of page.events) {
+    const result = eventSchema.safeParse(candidate)
+    if (result.success) events.push(result.data)
+  }
+  return { ...page, events }
+}
+
 export const projectSchema = z.looseObject({ id: z.string(), name: z.string() })
 export type Project = z.infer<typeof projectSchema>
 

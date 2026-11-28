@@ -1,7 +1,7 @@
 import { apiRequest } from "./index"
 import {
   eventSchema,
-  livePageSchema,
+  decodeLivePage,
   type LivePage,
   type PathEvent,
 } from "./schemas"
@@ -16,7 +16,7 @@ export function fetchLiveEvents(
   if (after) search.set("after", after)
   return apiRequest(
     `/projects/${encodeURIComponent(projectId)}/events/live?${search.toString()}`,
-    { signal, decode: (body) => livePageSchema.parse(body) },
+    { signal, decode: decodeLivePage },
   )
 }
 

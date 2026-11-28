@@ -1,7 +1,7 @@
 import { installApi, makeEvent, urlOf } from "@/test/api"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { fetchEvent, fetchLiveEvents } from "./events"
-import { livePageSchema, meSchema } from "./schemas"
+import { decodeLivePage, livePageSchema, meSchema } from "./schemas"
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -82,19 +82,23 @@ describe("response schemas", () => {
     ).not.toThrow()
   })
 
-  it("rejects events that break the contract", () => {
+  it("skips events that break the contract instead of failing the page", () => {
     const event = makeEvent()
+    const page = decodeLivePage({
+      events: [
+        { ...event, type: "pageview" },
+        { ...event, event_id: undefined },
+        event,
+      ],
+      next_cursor: null,
+    })
+    expect(page.events).toHaveLength(1)
+    expect(page.events[0]?.event_id).toBe(event.event_id)
+  })
+
+  it("rejects a malformed page envelope", () => {
     expect(() =>
-      livePageSchema.parse({
-        events: [{ ...event, type: "pageview" }],
-        next_cursor: null,
-      }),
-    ).toThrow()
-    expect(() =>
-      livePageSchema.parse({
-        events: [{ ...event, event_id: undefined }],
-        next_cursor: null,
-      }),
+      decodeLivePage({ events: "nope", next_cursor: null }),
     ).toThrow()
   })
 })
