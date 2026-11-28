@@ -9,6 +9,11 @@
 // painted over with solid blocks unless explicitly unmasked. Secure and
 // password inputs are always masked. Nothing masked may leave the device.
 //
+// A session is sampled for replay when the first 8 bytes of
+// SHA-256(lowercase session_id), read as a big-endian unsigned integer divided
+// by 2^64, are below the config `replay.sample_rate`. The decision is sticky
+// for the session on every SDK.
+//
 // (project_id, session_id, chunk_index) identifies a chunk. Resending the same
 // chunk replaces the stored object, so uploads are idempotent.
 syntax = "proto3";
@@ -60,6 +65,10 @@ message Record {
 }
 
 // A full, already-masked screenshot of the app window.
+//
+// A frame with an empty `image` and IMAGE_FORMAT_UNSPECIFIED marks a window the
+// SDK must not capture (Android FLAG_SECURE, iOS secure screens); players show a
+// "hidden screen" placeholder for its duration.
 message Frame {
   // WebP (Android) or JPEG (iOS) bytes; see `format`.
   bytes image = 1;
