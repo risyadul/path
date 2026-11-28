@@ -39,7 +39,14 @@ package final class SQLiteDatabase {
   }
 
   deinit {
-    sqlite3_close(handle)
+    close()
+  }
+
+  /// Closes the connection; later calls fail with SQLITE_MISUSE instead of touching the file.
+  package func close() {
+    guard let handle else { return }
+    sqlite3_close_v2(handle)
+    self.handle = nil
   }
 
   /// Rows changed by the most recent INSERT, UPDATE or DELETE.

@@ -67,10 +67,33 @@ struct KillSwitchTests {
     harness.engine.submit(.track("A", properties: [:]))
     harness.engine.inspect { engine in
       engine.perform(.track("B", properties: [:]), at: Date())
-      engine.trip(SQLiteError(code: 11, operation: "step"))
+      engine.trip(SQLiteError(code: 10, operation: "step"))
     }
     harness.engine.submit(.track("C", properties: [:]))
     #expect(harness.pendingCount() == 2)
+  }
+
+  @Test(arguments: [11, 26])
+  func corruptionFoundAfterSetupDeletesTheDatabaseForTheNextLaunch(code: Int32) throws {
+    let harness = EngineHarness()
+    harness.setUp()
+    harness.engine.submit(.track("A", properties: [:]))
+    harness.engine.submit(.optOut)
+    harness.engine.inspect { $0.trip(SQLiteError(code: code, operation: "step")) }
+
+    #expect(harness.engine.inspect { $0.isTripped && $0.store == nil })
+    let file = harness.directory.appendingPathComponent(StorageLocation.databaseName)
+    for suffix in ["", "-wal", "-shm"] {
+      #expect(!FileManager.default.fileExists(atPath: file.path + suffix))
+    }
+    #expect(StorageLocation.hasOptOutMarker(in: harness.directory))
+
+    let relaunch = EngineHarness(directory: harness.directory)
+    relaunch.setUp()
+    relaunch.engine.submit(.track("B", properties: [:]))
+    #expect(relaunch.engine.inspect { !$0.isTripped })
+    #expect(try relaunch.pendingEvents().map { $0["event"] as? String } == ["B"])
+    withExtendedLifetime(harness) {}
   }
 
   @Test func optOutIsHonouredAfterTheKillSwitchTrips() throws {

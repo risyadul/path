@@ -44,6 +44,10 @@ package final class EventStore {
     try refreshTotals()
   }
 
+  package func close() {
+    database.close()
+  }
+
   package func transaction<Value>(_ body: () throws -> Value) throws -> Value {
     try database.transaction(body)
   }

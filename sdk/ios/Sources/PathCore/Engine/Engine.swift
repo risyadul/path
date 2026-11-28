@@ -246,6 +246,15 @@ package final class Engine: @unchecked Sendable {
 
   // MARK: Kill switch
 
+  /// Keeps the opt-out marker, so consent survives the fresh database.
+  private func discardDamagedDatabase() {
+    store?.close()
+    store = nil
+    guard let directory = try? environment.storageDirectory() else { return }
+    StorageLocation.deleteDatabase(in: directory)
+    log.fault("Deleted a damaged Path database")
+  }
+
   /// Opting out still works after the kill switch: whatever storage still accepts is updated.
   private func optOutAfterTrip() {
     setOptOutMarker(true)
@@ -256,11 +265,15 @@ package final class Engine: @unchecked Sendable {
   }
 
   /// Any internal error disables the SDK for the rest of the process instead of crashing the
-  /// host app. Queued events stay on disk for the next launch.
+  /// host app. Queued events stay on disk for the next launch, unless SQLite found the database
+  /// damaged: then it is deleted, so the next launch starts clean instead of tripping again.
   func trip(_ error: any Error) {
     guard !isTripped else { return }
     isTripped = true
     log.fault("Path disabled for this process after an internal \(type(of: error))")
+    if let error = error as? SQLiteError, error.isCorruption {
+      discardDamagedDatabase()
+    }
     flushTimer?.cancel()
     flushTimer = nil
     cancelRetry()
