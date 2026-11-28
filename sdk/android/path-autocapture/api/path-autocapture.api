@@ -36,3 +36,14 @@ public final class com/risyadul/path/autocapture/PathViews {
 	public static synthetic fun pathMask$default (Landroid/view/View;ZILjava/lang/Object;)V
 }
 
+public final class com/risyadul/path/autocapture/okhttp/PathOkHttpInterceptor : okhttp3/Interceptor {
+	public fun <init> ()V
+	public fun <init> (Lcom/risyadul/path/autocapture/okhttp/PathRouteTemplate;)V
+	public synthetic fun <init> (Lcom/risyadul/path/autocapture/okhttp/PathRouteTemplate;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun intercept (Lokhttp3/Interceptor$Chain;)Lokhttp3/Response;
+}
+
+public abstract interface class com/risyadul/path/autocapture/okhttp/PathRouteTemplate {
+	public abstract fun templateOf (Lokhttp3/Request;)Ljava/lang/String;
+}
+
