@@ -30,6 +30,18 @@ android {
         buildConfigField("String", "PATH_WRITE_KEY", buildConfigString(pathWriteKey))
     }
 
+    flavorDimensions += "sdk"
+    productFlavors {
+        create("withPath") {
+            dimension = "sdk"
+        }
+        // The same app without Path, for with/without Macrobenchmark comparisons.
+        create("withoutPath") {
+            dimension = "sdk"
+            applicationIdSuffix = ".nopath"
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
@@ -49,9 +61,9 @@ android {
 }
 
 dependencies {
-    implementation(project(":path-core"))
-    implementation(project(":path-autocapture"))
-    implementation(project(":path-replay"))
-    implementation(project(":path-compose"))
+    "withPathImplementation"(project(":path-core"))
+    "withPathImplementation"(project(":path-autocapture"))
+    "withPathImplementation"(project(":path-replay"))
+    "withPathImplementation"(project(":path-compose"))
     "benchmarkImplementation"(libs.androidx.profileinstaller)
 }

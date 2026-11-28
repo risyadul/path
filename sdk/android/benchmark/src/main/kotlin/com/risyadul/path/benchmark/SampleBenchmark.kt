@@ -11,7 +11,12 @@ import androidx.test.uiautomator.Until
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.regex.Pattern
 
+/**
+ * Start-up and frame timing of the sample. Run it for both flavors (`withPath`, `withoutPath`)
+ * and compare: the difference is Path's cost. [SAMPLE_PACKAGE] comes from the flavor.
+ */
 @RunWith(AndroidJUnit4::class)
 class SampleBenchmark {
     @get:Rule
@@ -40,7 +45,8 @@ class SampleBenchmark {
                 startActivityAndWait()
             },
         ) {
-            val listSelector = By.res(SAMPLE_PACKAGE, "sample_list")
+            // Resource names keep the sample's namespace in both flavors, whatever the application id.
+            val listSelector = By.res(Pattern.compile(".*:id/sample_list"))
             val list = checkNotNull(device.wait(Until.findObject(listSelector), VIEW_TIMEOUT_MS))
             list.setGestureMargin(device.displayWidth / GESTURE_MARGIN_DIVISOR)
             list.fling(Direction.DOWN)
@@ -49,7 +55,7 @@ class SampleBenchmark {
 
     /**
      * Tap-heavy flow for autocapture: opts in, then taps buttons and list rows. Compare its frame
-     * timing against a build without `PathAutocapture.install` to see the per-tap cost.
+     * timing between the `withPath` and `withoutPath` flavors to see the per-tap cost.
      */
     @Test
     fun tapFrames() =
@@ -75,7 +81,6 @@ class SampleBenchmark {
     private companion object {
         const val TAPS = 20
         const val ROWS_ON_SCREEN = 8
-        const val SAMPLE_PACKAGE = "com.risyadul.path.sample"
         const val ITERATIONS = 5
         const val VIEW_TIMEOUT_MS = 5_000L
         const val GESTURE_MARGIN_DIVISOR = 5

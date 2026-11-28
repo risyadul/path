@@ -22,6 +22,13 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    // Mirrors the sample's flavors: each benchmark variant installs and measures one of them.
+    flavorDimensions += "sdk"
+    productFlavors {
+        create("withPath") { dimension = "sdk" }
+        create("withoutPath") { dimension = "sdk" }
+    }
+
     buildTypes {
         create("benchmark") {
             signingConfig = signingConfigs.getByName("debug")

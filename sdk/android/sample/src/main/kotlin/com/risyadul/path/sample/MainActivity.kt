@@ -6,12 +6,8 @@ import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ListView
-import com.risyadul.path.Path
-import com.risyadul.path.autocapture.PathScreen
-import com.risyadul.path.autocapture.pathId
 
-/** Taps and the "Sample Home" screen are recorded by path-autocapture; buttons call the API directly. */
-@PathScreen("Sample Home")
+/** In the `withPath` flavor taps and this screen are recorded by path-autocapture; buttons call the API directly. */
 class MainActivity : Activity() {
     private var detailViews = 0
 
@@ -20,16 +16,16 @@ class MainActivity : Activity() {
         val actions =
             LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
-                addButton(R.string.sample_opt_in, "sample.opt_in") { Path.optIn() }
+                addButton(R.string.sample_opt_in, "sample.opt_in") { SampleAnalytics.optIn() }
                 addButton(R.string.sample_track, "sample.track") {
-                    Path.track("Sample Button Tapped", mapOf("button" to "track"))
+                    SampleAnalytics.track("Sample Button Tapped", mapOf("button" to "track"))
                 }
                 addButton(R.string.sample_screen, "sample.screen") {
                     detailViews++
-                    Path.screen("Sample Detail", mapOf("visit" to detailViews))
+                    SampleAnalytics.screen("Sample Detail", mapOf("visit" to detailViews))
                 }
-                addButton(R.string.sample_flush, "sample.flush") { Path.flush() }
-                addButton(R.string.sample_opt_out, "sample.opt_out") { Path.optOut() }
+                addButton(R.string.sample_flush, "sample.flush") { SampleAnalytics.flush() }
+                addButton(R.string.sample_opt_out, "sample.opt_out") { SampleAnalytics.optOut() }
             }
         val rows = List(ROW_COUNT) { getString(R.string.sample_row, it + 1) }
         val list =
@@ -37,7 +33,7 @@ class MainActivity : Activity() {
                 id = R.id.sample_list
                 adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_list_item_1, rows)
                 setOnItemClickListener { _, _, position, _ ->
-                    Path.track("Sample Row Opened", mapOf("row" to position + 1))
+                    SampleAnalytics.track("Sample Row Opened", mapOf("row" to position + 1))
                 }
             }
         val root =
@@ -62,7 +58,7 @@ class MainActivity : Activity() {
     ) {
         val button = Button(context)
         button.setText(label)
-        button.pathId(elementId)
+        SampleAnalytics.tag(button, elementId)
         button.setOnClickListener { onClick() }
         addView(button, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
     }

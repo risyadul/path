@@ -6,8 +6,9 @@
 | `path-autocapture` | Tap, screen and OkHttp network-error autocapture for Views, Activities and Fragments |
 | `path-replay` | Session replay library |
 | `path-compose` | Compose tap capture, `Modifier.pathId`/`pathMask` and Navigation screens; Compose and Navigation are compile-only |
-| `sample` | View-based app that depends on all four SDK modules and sends events to a local collector |
-| `benchmark` | Cold-start and scroll frame-timing Macrobenchmarks for the sample |
+| `sample` | View-based app; its `withPath` flavor depends on all four SDK modules and sends events to a local collector, its `withoutPath` flavor has no SDK |
+| `benchmark` | Cold-start and scroll frame-timing Macrobenchmarks for both sample flavors |
+| `microbenchmark` | Jetpack Microbenchmarks of the main-thread cost of `Path.init`, `track` and `screen`, plus the 2 ms init budget test |
 
 `path-core`, `path-autocapture` and `path-compose` have public APIs (`*/api/*.api`). Android SDK 23 is the
 application and library minimum, and the project compiles and targets API 36. The libraries emit
@@ -182,8 +183,11 @@ track event. It reads the collector from Gradle properties, defaulting to the em
 host loopback and a fake key:
 
 ```sh
-./gradlew :sample:installDebug -Ppath.endpoint=http://192.168.1.10:18080 -Ppath.writeKey=wk_dev
+./gradlew :sample:installWithPathDebug -Ppath.endpoint=http://192.168.1.10:18080 -Ppath.writeKey=wk_dev
 ```
+
+The `withoutPath` flavor (`com.risyadul.path.sample.nopath`) is the same app with the SDK calls
+compiled to no-ops and no SDK on its classpath; it is the baseline for the Macrobenchmarks.
 
 Debug builds allow cleartext HTTP (network security config in `src/debug`); release builds do not.
 
@@ -201,9 +205,17 @@ See [Path's SDK performance rules](../../docs/PLAN.md#performance-path-must-neve
 in the local project plan. Run the Macrobenchmarks on a physical Android device with API 29 or later.
 
 ```sh
-./gradlew :benchmark:connectedCheck
+./gradlew :benchmark:connectedWithPathBenchmarkAndroidTest
+./gradlew :benchmark:connectedWithoutPathBenchmarkAndroidTest
+./gradlew :microbenchmark:connectedReleaseAndroidTest
 ```
 
-The benchmark uses the signed, minified, profileable sample variant. Its startup and frame timings
-establish a sample baseline for future SDK changes. `tapFrames` taps buttons and list rows after
-opting in; compare it with a build without `PathAutocapture.install` for the autocapture cost.
+The Macrobenchmarks use the signed, minified, profileable `benchmark` build of each sample flavor;
+the difference between the `withPath` and `withoutPath` start-up and frame timings is Path's cost
+(alternate the runs, ABBA, as the release gates require). The Microbenchmarks run on the main
+thread against a non-debuggable build: `Path.init` cold (each iteration stops the previous
+instance outside the timed region), and `track`/`screen` with the queue drained outside the timed
+region. `PathInitBudgetTest` fails when the median cold `Path.init` takes more than 2 ms on the main
+thread. Benchmark-only hooks live in the restricted `PathTestHooks` object.
+`tapFrames` opts in, then taps buttons and list rows; compare the flavors for the per-tap
+autocapture cost.
