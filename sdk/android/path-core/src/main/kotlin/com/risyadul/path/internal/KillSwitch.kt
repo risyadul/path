@@ -39,6 +39,10 @@ public object KillSwitch {
         listeners.add(listener)
     }
 
+    internal fun removeListener(listener: () -> Unit) {
+        listeners.remove(listener)
+    }
+
     internal fun resetForTest() {
         trippedBy = null
         listeners.clear()

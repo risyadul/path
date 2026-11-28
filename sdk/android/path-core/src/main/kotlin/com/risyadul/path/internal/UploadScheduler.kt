@@ -88,6 +88,9 @@ internal class UploadScheduler(
         executor.shutdownNow()
     }
 
+    /** Waits for a running upload or config fetch to finish after [shutdown]. */
+    fun awaitTermination(timeoutMillis: Long): Boolean = executor.awaitTermination(timeoutMillis, TimeUnit.MILLISECONDS)
+
     companion object {
         private const val TRAFFIC_TAG = 0x50415448
 

@@ -14,6 +14,15 @@ internal class PathDatabase(
     context: Context,
     name: String = defaultPath(context),
 ) : SQLiteOpenHelper(context, name, null, VERSION) {
+    @Volatile
+    var isClosed: Boolean = false
+        private set
+
+    override fun close() {
+        isClosed = true
+        super.close()
+    }
+
     override fun onConfigure(db: SQLiteDatabase) {
         db.enableWriteAheadLogging()
     }

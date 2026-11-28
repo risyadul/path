@@ -48,14 +48,18 @@ is being copied drops that one call.
   30 minutes without events, more than 24 hours after it started, or when the clock moves more
   than 60 s before its start (smaller out-of-order steps stay in the session). `screen.seq` counts screens within a session.
   Property values are sent as strings (strings, numbers, booleans, chars and enums; other values
-  are skipped). Names and strings are cut to 255 code points and at most 254 properties are kept.
+  are skipped). Names and strings are cut to 255 code points and at most 254 properties are kept;
+  event properties win over super properties, which only fill the room left under that cap.
+  `context.network.type` is `wifi`, `cellular`, `ethernet`, `other` (VPN, Bluetooth…), `none` or
+  `unknown`, taken from the connectivity callback; the carrier name is read when a network
+  becomes available.
   `identify` and `alias` send `$identify` / `$alias`; `alias(userId, previousId)` defaults
   `previousId` to the current user id or the anonymous id. `reset()` rotates the anonymous id,
   device id and session and clears the user id and super properties.
 - **Queue.** SQLite in `noBackupFilesDir` (app data, excluded from backups, never the cache
   directory), capped at 10,000 events, 10 MB and 7 days; the oldest rows go first. Rows are
   deleted only after a per-event `accepted` or `drop` result.
-- **Upload.** `POST {endpoint}/v1/batch`, gzip, `Authorization: Bearer <writeKey>`, at most 50
+- **Upload.** `POST {endpoint}/v1/batch` over keep-alive connections, gzip, `Authorization: Bearer <writeKey>`, at most 50
   events and 2 MB per batch. Flushes after 50 new events, every 15 s while the app is in the
   foreground, when the app goes to the background and when the network returns. 408, 429, 5xx,
   unreadable responses, network errors and per-event `retry` results keep the rows and back off
@@ -71,7 +75,10 @@ is being copied drops that one call.
   foreground, cached with its ETag per project, endpoint, app version and SDK version.
   `kill_switch` or a matching `blocked_app_versions` entry stops capture and uploads.
 - **Safety.** Any internal throwable trips a process-wide kill switch; the SDK then stays inert
-  and never throws into the app. With `debugLogging` (or `Path.setDebugLogging(true)`) the SDK logs
+  and never throws into the app. Tripping it unregisters the activity and network callbacks, stops
+  the SDK threads and closes the database. A full disk is not an internal error: the call that
+  could not be stored is dropped and the SDK keeps running. SQLite's default handler recreates
+  the database file only when it is corrupt. With `debugLogging` (or `Path.setDebugLogging(true)`) the SDK logs
   to Logcat under the `Path` tag; logs never include properties, traits, ids or keys.
 - **Dependencies.** None at runtime (`androidx.annotation` is compile-only). Foreground and
   background come from `Application.ActivityLifecycleCallbacks` with a started-activity counter
