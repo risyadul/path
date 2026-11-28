@@ -14,6 +14,7 @@ import android.view.Window
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import androidx.annotation.RequiresApi
+import com.risyadul.path.autocapture.PathWindows
 
 /** Receives touch events and focus changes after the app's own callback has handled them. */
 internal interface TouchObserver {
@@ -40,6 +41,7 @@ internal class TouchCallback(
         val action = event.actionMasked
         val handled = delegate.dispatchTouchEvent(event)
         observer.onTouch(window, action, event)
+        PathWindows.onTouch(window, event)
         return handled
     }
 

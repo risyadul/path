@@ -9,6 +9,7 @@ import android.view.Window
 import android.view.inspector.WindowInspector
 import androidx.annotation.MainThread
 import androidx.annotation.RequiresApi
+import com.risyadul.path.autocapture.PathWindows
 import com.risyadul.path.internal.KillSwitch
 import com.risyadul.path.internal.MainThreadBudget
 import com.risyadul.path.internal.PathLog
@@ -47,6 +48,7 @@ internal class WindowTracker(
         window.callback = callback
         wrapped[window] = callback
         window.peekDecorView()?.let { seenRoots[it] = true }
+        PathWindows.onTracked(window)
     }
 
     private fun isInChain(

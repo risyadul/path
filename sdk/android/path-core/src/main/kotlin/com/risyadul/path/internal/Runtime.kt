@@ -4,7 +4,9 @@ import android.app.Application
 import android.content.Context
 import com.risyadul.path.BuildConfig
 import com.risyadul.path.PathConfig
+import com.risyadul.path.internal.capture.ReplayBridge
 import com.risyadul.path.internal.config.ConfigFetcher
+import com.risyadul.path.internal.event.DeviceInfo
 import com.risyadul.path.internal.net.Backoff
 import com.risyadul.path.internal.net.BatchUploader
 import com.risyadul.path.internal.net.InflightBatch
@@ -172,6 +174,7 @@ internal class Runtime(
         val uuid = Uuid7()
         val target = UploadTarget(config.endpoint.trimEnd('/'), config.writeKey, "$SDK_NAME/${BuildConfig.SDK_VERSION}")
         val transport = UrlConnectionTransport()
+        attachReplay(target, device, network)
         val scheduler = UploadScheduler(UploadScheduler.newExecutor(), FLUSH_INTERVAL_MILLIS).also { scheduler = it }
         val events = EventStore(database)
         val parts =
@@ -226,6 +229,24 @@ internal class Runtime(
             if (!uploads.awaitTermination(UPLOAD_STOP_TIMEOUT_MILLIS)) return
         }
         runCatching { database?.close() }
+    }
+
+    private fun attachReplay(
+        target: UploadTarget,
+        device: DeviceInfo,
+        network: NetworkMonitor,
+    ) {
+        ReplayBridge.attach(
+            ReplayBridge.Target(target.endpoint, target.writeKey, target.userAgent),
+            ReplayBridge.Device(
+                device.appVersion,
+                device.appBuild,
+                device.osVersion,
+                device.model,
+                SDK_NAME,
+                BuildConfig.SDK_VERSION,
+            ),
+        ) { network.type }
     }
 
     companion object {

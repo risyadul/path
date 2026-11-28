@@ -1,6 +1,7 @@
 package com.risyadul.path.internal
 
 import com.risyadul.path.internal.capture.CaptureJson
+import com.risyadul.path.internal.capture.ReplayBridge
 import com.risyadul.path.internal.config.ConfigFetcher
 import com.risyadul.path.internal.event.DeviceInfo
 import com.risyadul.path.internal.event.DynamicContext
@@ -196,6 +197,7 @@ internal class Core(
         superProperties = emptyMap()
         session = null
         screen = ScreenState.NONE
+        ReplayBridge.publishIdentityCleared()
         state.write(
             state.identityEntries(identity) +
                 state.superPropertiesEntry(superProperties) +
@@ -217,6 +219,7 @@ internal class Core(
         parts.optOutMarker.set(true)
         isOptedIn = false
         state.write(state.optInEntry(false))
+        ReplayBridge.publishIdentityCleared()
         parts.events.clear()
         sinceFlush = 0
         parts.scheduler.execute {
@@ -266,10 +269,30 @@ internal class Core(
                 trimmed
             }
         if (dropped > 0) PathLog.debug("Queue cap dropped $dropped old events")
+        if (ReplayBridge.hasListener) publishToReplay(event, at)
         if (++sinceFlush >= parts.flushAtEvents) {
             sinceFlush = 0
             parts.scheduler.requestFlush()
         }
+    }
+
+    private fun publishToReplay(
+        event: EventData,
+        at: Long,
+    ) {
+        ReplayBridge.publishEvent(
+            ReplayBridge.RecordedEvent(
+                at = at,
+                eventId = event.eventId,
+                name = event.name,
+                type = event.type.wire,
+                sessionId = event.sessionId,
+                anonymousId = event.identity.anonymousId,
+                userId = event.userId,
+                screenName = event.screen.name,
+                screenSeq = event.screen.seq,
+            ),
+        )
     }
 
     private fun refreshConfig(now: Long) {

@@ -1,6 +1,7 @@
 package com.risyadul.path.internal.config
 
 import com.risyadul.path.internal.PathLog
+import com.risyadul.path.internal.capture.ReplayBridge
 import com.risyadul.path.internal.net.HttpRequest
 import com.risyadul.path.internal.net.HttpTransport
 import com.risyadul.path.internal.net.UploadTarget
@@ -32,7 +33,8 @@ internal class ConfigFetcher(
     /** The cached configuration for this exact key, or null when none is stored. */
     fun cached(): RemoteConfig? {
         if (database.kvGet(KEY_CACHE_KEY) != cacheKey) return null
-        return RemoteConfig.parse(database.kvGet(KEY_BODY))
+        val body = database.kvGet(KEY_BODY)
+        return RemoteConfig.parse(body)?.also { ReplayBridge.publishConfig(body) }
     }
 
     /** Returns the current configuration, or null when the server could not be read. */
@@ -54,6 +56,7 @@ internal class ConfigFetcher(
         return when (response.code) {
             HTTP_OK ->
                 RemoteConfig.parse(response.body)?.also {
+                    ReplayBridge.publishConfig(response.body)
                     database.kvPut(
                         mapOf(
                             KEY_CACHE_KEY to cacheKey,
