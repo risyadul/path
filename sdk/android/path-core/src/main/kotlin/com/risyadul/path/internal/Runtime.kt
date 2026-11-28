@@ -2,7 +2,6 @@ package com.risyadul.path.internal
 
 import android.app.Application
 import android.content.Context
-import android.os.Process
 import com.risyadul.path.BuildConfig
 import com.risyadul.path.PathConfig
 import com.risyadul.path.internal.config.ConfigFetcher
@@ -17,12 +16,12 @@ import com.risyadul.path.internal.platform.NetworkMonitor
 import com.risyadul.path.internal.store.EventStore
 import com.risyadul.path.internal.store.OptOutMarker
 import com.risyadul.path.internal.store.PathDatabase
-import com.risyadul.path.internal.store.StateStore
 import java.util.Random
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Process-wide SDK instance. Construction and [start] are cheap enough for the main thread: they
@@ -33,12 +32,18 @@ import java.util.concurrent.atomic.AtomicInteger
  * the worker; the worker then unregisters the network callback, stops the upload thread and
  * closes the database.
  *
+ * A database that cannot be opened for a reason other than corruption keeps its files and leaves
+ * the SDK idle: calls wait in memory (up to [holdCapacity], then they are dropped and counted)
+ * and the open is retried on the next app foreground, without tripping the kill switch.
+ *
  * Opt-out outlives the worker: an opt-out the worker never handled is applied when it stops, and
  * one made after the kill switch tripped runs on a short-lived background thread.
  */
+@Suppress("TooManyFunctions") // Lifecycle, hand-off and storage-recovery steps.
 internal class Runtime(
     private val context: Context,
     private val config: PathConfig,
+    private val holdCapacity: Int = HOLD_CAPACITY,
 ) {
     private val worker =
         Worker<Command>(WORKER_NAME, QUEUE_CAPACITY, onStart = ::boot, onStop = ::release, handle = ::dispatch)
@@ -59,14 +64,25 @@ internal class Runtime(
     private var database: PathDatabase? = null
     private var network: NetworkMonitor? = null
     private var scheduler: UploadScheduler? = null
+    private var optOutMarker: OptOutMarker? = null
+    private val held = ArrayDeque<Command>()
+
+    @Volatile
+    private var isMarkedOptedOut = false
+
+    /** Calls dropped because storage could not be opened and the hold limit was reached. */
+    val droppedWhileStorageUnavailable = AtomicLong()
 
     /** Calls queued for the worker but not yet handled. */
     val backlog: Int get() = worker.backlog
 
     val isDatabaseOpen: Boolean get() = database?.isClosed == false
 
-    /** See [com.risyadul.path.internal.capture.PathCapture.isRecording]; true while booting. */
-    val isRecording: Boolean get() = core?.isRecording ?: true
+    /**
+     * See [com.risyadul.path.internal.capture.PathCapture.isRecording]; while booting or waiting
+     * for storage it is true unless the opt-out marker is present.
+     */
+    val isRecording: Boolean get() = core?.isRecording ?: !isMarkedOptedOut
 
     fun start() {
         // Registered on the calling (usually main) thread so no activity start is missed while
@@ -90,16 +106,7 @@ internal class Runtime(
      * opted-out state and an empty queue.
      */
     fun optOutAfterKillSwitch() {
-        if (!isOptingOutAfterKillSwitch.compareAndSet(false, true)) return
-        val thread =
-            Thread({
-                runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) }
-                val database = PathDatabase(context)
-                forceOptOut(database)
-                runCatching { database.close() }
-            }, OPT_OUT_THREAD_NAME)
-        thread.isDaemon = true
-        thread.start()
+        if (isOptingOutAfterKillSwitch.compareAndSet(false, true)) StoppedOptOut.applyInBackground(context)
     }
 
     /** Stops this instance from any thread. Queued calls are discarded. */
@@ -114,13 +121,51 @@ internal class Runtime(
     fun awaitStopped(timeoutMillis: Long): Boolean = worker.awaitStopped(timeoutMillis)
 
     private fun dispatch(command: Command) {
-        core?.handle(command)
+        val current = core
+        if (current == null) hold(command) else checkNotNull(database).noticingCorruption { current.handle(command) }
         if (command === Command.OptOut) unhandledOptOuts.decrementAndGet()
     }
 
+    /** Keeps a call made while storage is unavailable; a foreground retries the open. */
+    private fun hold(command: Command) {
+        if (command === Command.OptOut) {
+            // Consent must not wait for storage.
+            optOutMarker?.set(true)
+            isMarkedOptedOut = true
+        }
+        if (command === Command.NetworkAvailable) return
+        if (held.size < holdCapacity) {
+            held.addLast(command)
+        } else {
+            droppedWhileStorageUnavailable.incrementAndGet()
+            PathLog.debug("Storage unavailable and hold limit reached; call dropped")
+        }
+        if (command is Command.Foreground && command.isForeground) openStorage()
+    }
+
     private fun boot() {
+        // Before anything else, so consent holds even if storage never opens.
+        val marker = OptOutMarker.at(context).also { optOutMarker = it }
+        isMarkedOptedOut = marker.isPresent
+        database = PathDatabase(context)
+        openStorage()
+    }
+
+    /** Starts the core once the database opens, then replays the calls held meanwhile. */
+    private fun openStorage() {
+        val database = checkNotNull(database)
+        if (!database.open()) {
+            PathLog.debug("Storage unavailable; retrying on the next foreground")
+            return
+        }
+        database.noticingCorruption {
+            val core = startCore(database)
+            while (held.isNotEmpty()) core.handle(held.removeFirst())
+        }
+    }
+
+    private fun startCore(database: PathDatabase): Core {
         val clock = System::currentTimeMillis
-        val database = PathDatabase(context).also { database = it }
         val network = NetworkMonitor(context, onAvailable = { submit(Command.NetworkAvailable) }).also { network = it }
         val android = AndroidContext(context, network)
         val device = android.deviceInfo()
@@ -161,17 +206,19 @@ internal class Runtime(
                 sdkName = SDK_NAME,
                 sdkVersion = BuildConfig.SDK_VERSION,
                 flushAtEvents = FLUSH_AT_EVENTS,
-                optOutMarker = OptOutMarker.at(context),
+                optOutMarker = checkNotNull(optOutMarker),
             )
-        core = Core(parts).also(Core::start)
+        val core = Core(parts).also(Core::start)
+        this.core = core
         network.start()
         booted.countDown()
         PathLog.debug("Path started")
+        return core
     }
 
     /** Runs on the worker thread after its loop ends, whatever ended it. */
     private fun release() {
-        if (unhandledOptOuts.get() > 0) database?.let(::forceOptOut)
+        if (unhandledOptOuts.get() > 0) database?.let { StoppedOptOut.apply(context, it) }
         runCatching { network?.stop() }
         scheduler?.let { uploads ->
             uploads.shutdown()
@@ -181,23 +228,11 @@ internal class Runtime(
         runCatching { database?.close() }
     }
 
-    /** The marker first, then whatever the database still accepts. Never throws. */
-    private fun forceOptOut(database: PathDatabase) {
-        runCatching {
-            OptOutMarker.at(context).set(true)
-            val state = StateStore(database)
-            state.write(state.optInEntry(false))
-            EventStore(database).clear()
-            InflightBatch(database).clear()
-            PathLog.debug("Opted out after the SDK stopped")
-        }
-    }
-
     companion object {
         const val SDK_NAME = "path-android"
         private const val WORKER_NAME = "path-core"
-        private const val OPT_OUT_THREAD_NAME = "path-opt-out"
         private const val QUEUE_CAPACITY = 5_000
+        private const val HOLD_CAPACITY = 1_000
         private const val FLUSH_AT_EVENTS = 50
         private const val FLUSH_INTERVAL_MILLIS = 15_000L
         private const val UPLOAD_STOP_TIMEOUT_MILLIS = 30_000L

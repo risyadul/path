@@ -2,25 +2,83 @@ package com.risyadul.path.internal.store
 
 import android.content.ContentValues
 import android.content.Context
+import android.database.DatabaseErrorHandler
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteDatabaseCorruptException
+import android.database.sqlite.SQLiteException
 import android.database.sqlite.SQLiteOpenHelper
+import com.risyadul.path.internal.PathLog
+import java.io.File
 
 /**
  * One SQLite file in the app's no-backup data directory (never the cache directory), holding the
  * event queue and a small key-value table for identity, session and config state. Open it only
  * on SDK background threads.
+ *
+ * Only corruption (SQLITE_CORRUPT, SQLITE_NOTADB) deletes the files: at [open] the file is
+ * recreated; after open the files are deleted when the database closes, so the next launch starts
+ * clean. Other files in the directory, such as the [OptOutMarker], stay.
  */
-internal class PathDatabase(
+internal class PathDatabase private constructor(
     context: Context,
-    name: String = defaultPath(context),
-) : SQLiteOpenHelper(context, name, null, VERSION) {
+    private val file: File,
+    private val damage: DamageHandler,
+) : SQLiteOpenHelper(context, file.path, null, VERSION, damage) {
+    constructor(
+        context: Context,
+        name: String = defaultPath(context),
+    ) : this(context, File(name), DamageHandler(File(name)))
+
     @Volatile
     var isClosed: Boolean = false
         private set
 
+    val isDamaged: Boolean get() = damage.isDamaged
+
+    /**
+     * Opens the file on the calling background thread. A file SQLite reports as corrupt or not a
+     * database is deleted and recreated. Any other failure (disk I/O, cannot open, full) keeps the
+     * files and returns false, so a later call can retry.
+     */
+    fun open(): Boolean {
+        try {
+            writableDatabase
+        } catch (failure: SQLiteException) {
+            if (!isCorruption(failure)) {
+                PathLog.debug("Storage unavailable (${failure.javaClass.simpleName}); files kept")
+                return false
+            }
+            PathLog.debug("Recreating a damaged database")
+            deleteFiles(file)
+            writableDatabase
+            // The damage reported while opening is repaired by the new file.
+            damage.isDamaged = false
+        }
+        return true
+    }
+
+    /** Called when an operation on the open database reported corruption. */
+    fun noteCorruption() {
+        damage.isDamaged = true
+    }
+
+    /** Runs [block]; a corruption failure marks this database damaged before it is rethrown. */
+    inline fun noticingCorruption(block: () -> Unit) {
+        try {
+            block()
+        } catch (failure: SQLiteException) {
+            if (isCorruption(failure)) noteCorruption()
+            throw failure
+        }
+    }
+
     override fun close() {
         isClosed = true
         super.close()
+        if (damage.isDamaged) {
+            deleteFiles(file)
+            PathLog.error("Deleted a damaged Path database")
+        }
     }
 
     override fun onConfigure(db: SQLiteDatabase) {
@@ -88,10 +146,39 @@ internal class PathDatabase(
         }
     }
 
+    /** Like SQLite's default handler (close, then delete the files), but remembers the damage. */
+    private class DamageHandler(
+        private val file: File,
+    ) : DatabaseErrorHandler {
+        @Volatile
+        var isDamaged = false
+
+        override fun onCorruption(db: SQLiteDatabase) {
+            // Not open yet: SQLite is opening the file and retries once it is deleted.
+            if (db.isOpen) {
+                isDamaged = true
+                runCatching { db.close() }
+            }
+            deleteFiles(file)
+        }
+    }
+
     companion object {
         private const val VERSION = 1
         private const val FILE_NAME = "path-core.db"
 
-        fun defaultPath(context: Context): String = java.io.File(context.noBackupFilesDir, FILE_NAME).absolutePath
+        fun defaultPath(context: Context): String = File(context.noBackupFilesDir, FILE_NAME).absolutePath
+
+        /** SQLITE_CORRUPT or SQLITE_NOTADB: reopening the same file will not help. */
+        fun isCorruption(failure: Throwable): Boolean =
+            failure is SQLiteDatabaseCorruptException ||
+                (failure is SQLiteException && failure.message?.contains(NOT_A_DATABASE, ignoreCase = true) == true)
+
+        /** The database and its journal files; the opt-out marker and other files stay. */
+        private fun deleteFiles(file: File) {
+            runCatching { SQLiteDatabase.deleteDatabase(file) }
+        }
+
+        private const val NOT_A_DATABASE = "file is not a database"
     }
 }

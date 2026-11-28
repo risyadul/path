@@ -86,8 +86,12 @@ is being copied drops that one call.
 - **Safety.** Any internal throwable trips a process-wide kill switch; the SDK then stays inert
   and never throws into the app. Tripping it unregisters the activity and network callbacks, stops
   the SDK threads and closes the database. A full disk is not an internal error: the call that
-  could not be stored is dropped and the SDK keeps running. SQLite's default handler recreates
-  the database file only when it is corrupt. With `debugLogging` (or `Path.setDebugLogging(true)`) the SDK logs
+  could not be stored is dropped and the SDK keeps running. A database SQLite reports as corrupt
+  or not a database is recreated when it opens; corruption found later trips the kill switch and
+  deletes the database files (not the opt-out marker) when it closes, so the next launch starts
+  clean. Any other open error (disk I/O, cannot open, full) keeps the files and leaves the SDK idle
+  without tripping the kill switch: calls wait in memory (up to 1,000, then they are dropped and
+  counted) and the open is retried when the app next comes to the foreground. With `debugLogging` (or `Path.setDebugLogging(true)`) the SDK logs
   to Logcat under the `Path` tag; logs never include properties, traits, ids or keys.
 - **Dependencies.** None at runtime (`androidx.annotation` is compile-only). Foreground and
   background come from `Application.ActivityLifecycleCallbacks` with a started-activity counter
