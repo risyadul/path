@@ -9,6 +9,7 @@ import {
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { formatDateTime } from "@/features/analysis/format"
+import { isApiErrorStatus } from "@/lib/api"
 import { reportQueryOf } from "@/features/query/query-search"
 import { ComboboxList, PickerPopover } from "@/features/pickers/combobox"
 import {
@@ -167,9 +168,11 @@ export function SavedReports<S extends SearchWithReport>({
     toast.success(message)
     onOpen({ ...normalize(report.query), report: report.id })
   }
-  const onFailed = () => {
+  const onFailed = (error: unknown) => {
     toast.error("Couldn't save the report", {
-      description: "Check your connection and try again.",
+      description: isApiErrorStatus(error, 403)
+        ? "You can open this project's reports but not change them. Ask a project admin for edit access."
+        : "Check your connection and try again.",
     })
   }
 

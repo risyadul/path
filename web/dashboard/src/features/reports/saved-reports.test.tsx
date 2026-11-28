@@ -173,6 +173,35 @@ describe("saved reports", () => {
     await expectNoAxeViolations()
   })
 
+  it("explains when the account may not change saved reports", async () => {
+    installApi({
+      "GET /me": me,
+      "POST /projects/p1/insights": insightsResult,
+      "POST /projects/p1/reports": Response.json(
+        { code: "forbidden", message: "forbidden" },
+        { status: 403 },
+      ),
+    })
+    const user = userEvent.setup()
+    const { router } = renderDashboard(url)
+    await screen.findByRole("table")
+    await user.click(screen.getByRole("button", { name: "Save" }))
+    const dialog = await screen.findByRole("dialog", { name: "Save report" })
+    await user.type(
+      within(dialog).getByRole("textbox", { name: "Name" }),
+      "Mine",
+    )
+    await user.click(
+      within(dialog).getByRole("button", { name: "Save report" }),
+    )
+    expect(
+      await screen.findByText(
+        /You can open this project's reports but not change them/,
+      ),
+    ).toBeInTheDocument()
+    expect(router.state.location.search).not.toHaveProperty("report")
+  })
+
   it("says why saving is not possible yet", async () => {
     serveReports()
     renderDashboard("/insights?project=p1")
