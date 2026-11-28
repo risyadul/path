@@ -1,0 +1,4 @@
+{
+  "code": "too_many_events",
+  "message": "A batch may contain at most 2,000 events."
+}

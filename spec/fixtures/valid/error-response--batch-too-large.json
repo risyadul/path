@@ -1,4 +1,4 @@
 {
   "code": "batch_too_large",
-  "message": "A batch may contain at most 2,000 events."
+  "message": "A batch may contain at most 2,500,000 uncompressed bytes."
 }

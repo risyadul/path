@@ -8,10 +8,12 @@ paths:
       operationId: ingestBatch
       summary: Ingest a batch of analytics events
       description: |
-        The collector checks the 10 MB (10,000,000 bytes) uncompressed body limit
-        and the 2,000-event limit before schema validation. Exceeding either limit
-        returns HTTP 413. Malformed JSON or an invalid batch envelope returns
-        HTTP 400.
+        The collector checks the 2.5 MB (2,500,000 bytes) uncompressed body
+        limit and the 2,000-event limit before schema validation. Exceeding
+        either limit returns HTTP 413 with code `batch_too_large` or
+        `too_many_events`; the same batch always gets the same 413, so SDKs
+        split it instead of retrying it unchanged. HTTP 429 means only transient
+        contention. Malformed JSON or an invalid batch envelope returns HTTP 400.
 
         With a valid envelope, the collector validates each entry against the
         [live event schema](../schema/v1/event.json) independently. SDKs truncate
@@ -22,8 +24,12 @@ paths:
 
         An invalid event, including an unknown `type` or `interaction`, receives
         a per-event `drop` result with a reason. Events larger than 1 MB
-        (1,000,000 bytes) uncompressed or dated more than one hour in the future
-        also receive `drop` with a reason. A JSON number token longer than 64
+        (1,000,000 bytes) uncompressed receive `drop` with `event_too_large`.
+        After clock-skew correction from `sent_at`, events more than one hour in
+        the future receive `drop` with `future_timestamp` and events older than
+        seven days receive `drop` with `stale_timestamp`. `accepted` means
+        storage acknowledged the event; when storage fails, valid events receive
+        `retry` and the SDK resends the batch with the same `batch_id`. A JSON number token longer than 64
         characters or with more than three exponent digits is invalid. The
         reason identifies its JSON Pointer within the event. A number like this
         in the envelope returns HTTP 400. Other events are processed independently.
@@ -59,14 +65,34 @@ paths:
                 $ref: ../schema/v1/error-response.json
         '401':
           description: Missing or invalid project write key.
+          content:
+            application/json:
+              schema:
+                $ref: ../schema/v1/error-response.json
         '413':
-          description: The batch exceeds 10 MB uncompressed or contains more than 2,000 events.
+          description: |
+            The batch exceeds 2.5 MB uncompressed (`batch_too_large`), contains
+            more than 2,000 events (`too_many_events`), or its gzip body exceeds
+            the expansion ratio limit (`compression_ratio_exceeded`).
           content:
             application/json:
               schema:
                 $ref: ../schema/v1/error-response.json
         '429':
-          description: Project write key rate limit exceeded.
+          description: Transient contention, such as the collector's in-flight byte budget or per-client rate. Retry the same batch after Retry-After.
+          headers:
+            Retry-After:
+              required: true
+              description: Delay in seconds before retrying the batch.
+              schema:
+                type: integer
+                minimum: 0
+          content:
+            application/json:
+              schema:
+                $ref: ../schema/v1/error-response.json
+        '503':
+          description: The collector has not loaded project write keys yet.
           headers:
             Retry-After:
               required: true
@@ -157,6 +183,10 @@ paths:
                 $ref: ../schema/v1/error-response.json
         '401':
           description: Missing or invalid project write key.
+          content:
+            application/json:
+              schema:
+                $ref: ../schema/v1/error-response.json
   /v1/replay:
     post:
       operationId: uploadReplay

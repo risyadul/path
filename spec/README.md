@@ -6,18 +6,36 @@ Replay uploads are reserved for M4.
 
 ## Ingest a batch
 
-The collector checks the 10 MB uncompressed body and 2,000-event limits before
-schema validation and returns HTTP 413 if either limit is exceeded. Malformed
-JSON or an invalid batch envelope returns HTTP 400. The envelope accepts any JSON
-value in an `events` entry so the collector can validate each entry independently.
+The collector checks the 2.5 MB (2,500,000 bytes) uncompressed body and
+2,000-event limits before schema validation. Exceeding either limit returns
+HTTP 413 with an [error body](schema/v1/error-response.json) whose `code` is
+`batch_too_large` or `too_many_events`. A gzip body that expands to more than
+50 times its wire size (and over 64 KiB) returns HTTP 413 with
+`compression_ratio_exceeded`. The same batch always gets the same 413, so SDKs
+cap batches below the limits and split a batch after a 413 instead of retrying
+it unchanged. HTTP 429 with `Retry-After` means only transient contention, such
+as the collector's in-flight byte budget; retry the same batch after the delay.
+Malformed JSON or an invalid batch envelope returns HTTP 400. The envelope
+accepts any JSON value in an `events` entry so the collector can validate each
+entry independently.
 
 With a valid envelope, the collector returns HTTP 200 with exactly one result
 for each input event. Each result includes the event's zero-based `index` and may
 include its `event_id`. SDKs correlate results by index. An invalid event,
 including an unknown `type` or `interaction`, gets `drop` and a reason at its
-index. Events larger than 1 MB uncompressed or dated more than one hour in the
-future also get `drop` and a reason. The collector processes the other events in
-the batch independently. JSON number tokens may contain at most 64 characters
+index. Events larger than 1 MB uncompressed get `drop` with `event_too_large`.
+The collector processes the other events in the batch independently.
+
+`accepted` means storage acknowledged the event. When storage fails, every
+valid event gets `retry`; resend the batch with the same `batch_id`, which the
+collector uses to deduplicate the insert. Dropped events must not be resent.
+
+The collector corrects device clock skew with the batch's `sent_at`. When the
+receive time and `sent_at` differ by more than two minutes, it shifts every
+event timestamp in the batch by that difference. After correction, an event
+more than one hour in the future gets `drop` with `future_timestamp`, and an
+event older than seven days gets `drop` with `stale_timestamp`. The collector
+stores both the corrected and the original client timestamp. JSON number tokens may contain at most 64 characters
 and three exponent digits, excluding the exponent sign. The validator reports
 a JSON Pointer relative to the event or envelope. A violation in an event
 drops that event. A violation in the envelope returns HTTP 400.
