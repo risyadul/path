@@ -28,8 +28,11 @@ paths:
         After clock-skew correction from `sent_at`, events more than one hour in
         the future receive `drop` with `future_timestamp` and events older than
         seven days receive `drop` with `stale_timestamp`. `accepted` means
-        storage acknowledged the event; when storage fails, valid events receive
-        `retry` and the SDK resends the batch with the same `batch_id`. A JSON number token longer than 64
+        storage acknowledged the event; when storage fails or is busy, valid
+        events receive `retry` and the SDK resends those events unchanged under
+        the same `batch_id` with a fresh `sent_at`. A `batch_id` identifies one
+        exact event set. Storage is at-least-once, so consumers deduplicate by
+        `event_id`. A JSON number token longer than 64
         characters or with more than three exponent digits is invalid. The
         reason identifies its JSON Pointer within the event. A number like this
         in the envelope returns HTTP 400. Other events are processed independently.
@@ -92,7 +95,10 @@ paths:
               schema:
                 $ref: ../schema/v1/error-response.json
         '503':
-          description: The collector has not loaded project write keys yet.
+          description: >-
+            The collector has no current project write keys, or event storage is
+            failing and the collector stopped sending inserts for a cool-down.
+            Nothing was stored; resend the same batch after Retry-After.
           headers:
             Retry-After:
               required: true

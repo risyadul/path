@@ -29,9 +29,20 @@ including an unknown `type` or `interaction`, gets `drop` and a reason at its
 index. Events larger than 1 MB uncompressed get `drop` with `event_too_large`.
 The collector processes the other events in the batch independently.
 
-`accepted` means storage acknowledged the event. When storage fails, every
-valid event gets `retry`; resend the batch with the same `batch_id`, which the
-collector uses to deduplicate the insert. Dropped events must not be resent.
+`accepted` means storage acknowledged the event. A `batch_id` identifies one
+exact set of events. When storage fails or is busy, every valid event gets
+`retry`; resend the `retry` events unchanged under the same `batch_id`. Never
+add events to a used `batch_id` or reuse it for other events; after HTTP 413
+nothing was stored, so split the events into batches with new IDs. Send a fresh
+`sent_at` on every attempt, because clock-skew correction compares it with the
+time the attempt arrives. Dropped events must not be resent. While storage is
+failing, the collector answers HTTP 503 with `Retry-After` without storing
+anything; resend the same batch after the delay.
+
+Storage is at-least-once. The collector deduplicates inserts by project,
+`batch_id` and the exact event IDs, which usually drops a resent batch, but a
+retry can still be stored twice. Consumers deduplicate by
+`(project_id, event_id)`.
 
 The collector corrects device clock skew with the batch's `sent_at`. When the
 receive time and `sent_at` differ by more than two minutes, it shifts every
