@@ -202,14 +202,13 @@ final class JSONSchemaValidator {
     if let maximum = schema["maxProperties"] as? Int, object.count > maximum {
       result.failures.append(Failure(location: path, keyword: "maxProperties"))
     }
-    if let names = schema["propertyNames"] as? [String: Any] {
+    if let names = schema["propertyNames"] {
+      // Each name is validated as a string instance against the whole subschema; failures are
+      // reported at the object, prefixed like the collector's `propertyNames/<keyword>`.
       for name in object.keys {
-        let length = name.unicodeScalars.count
-        if let minimum = names["minLength"] as? Int, length < minimum {
-          result.failures.append(Failure(location: path, keyword: "propertyNames/minLength"))
-        }
-        if let maximum = names["maxLength"] as? Int, length > maximum {
-          result.failures.append(Failure(location: path, keyword: "propertyNames/maxLength"))
+        for failure in evaluate(names, base: base, instance: name, at: path).failures {
+          result.failures.append(
+            Failure(location: path, keyword: "propertyNames/" + failure.keyword))
         }
       }
     }
