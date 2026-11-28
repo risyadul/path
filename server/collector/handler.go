@@ -1,9 +1,8 @@
 package main
 
 import (
+	"bytes"
 	"context"
-	"crypto/sha256"
-	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -12,21 +11,6 @@ import (
 	"time"
 	"unicode/utf8"
 )
-
-const safeConfig = `{
-  "kill_switch": false,
-  "blocked_app_versions": [],
-  "replay": {
-    "enabled": false,
-    "sample_rate": 0,
-    "max_fps": 1,
-    "quality_wifi": "medium",
-    "quality_cellular": "low",
-    "cellular_allowed": false
-  },
-  "masking_rules": []
-}
-`
 
 const maxConfigParamChars = 255
 
@@ -42,11 +26,17 @@ type handlerDeps struct {
 	// maxInserts and insertWait default to defaultMaxInserts and insertSlotWait.
 	maxInserts int
 	insertWait time.Duration
+	// settings defaults to a loaded cache where every project uses the
+	// default settings (replay off).
+	settings *settingsCache
 }
 
 func newHandler(deps handlerDeps) http.Handler {
 	if deps.now == nil {
 		deps.now = time.Now
+	}
+	if deps.settings == nil {
+		deps.settings = staticSettings(nil)
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -57,7 +47,7 @@ func newHandler(deps handlerDeps) http.Handler {
 	mux.HandleFunc("POST /v1/replay", func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "replay ingestion is not implemented", http.StatusNotImplemented)
 	})
-	mux.HandleFunc("GET /v1/config", configHandler(deps.keys))
+	mux.HandleFunc("GET /v1/config", configHandler(deps.keys, deps.settings))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Body != nil && r.Body != http.NoBody && (r.Method != http.MethodPost || r.URL.Path != "/v1/batch") {
 			rejectUnreadBody(w)
@@ -83,10 +73,12 @@ func readinessHandler(deps handlerDeps) http.HandlerFunc {
 	}
 }
 
-func configHandler(keys *writeKeyCache) http.HandlerFunc {
-	etag := fmt.Sprintf(`"%x"`, sha256.Sum256([]byte(safeConfig)))
+// configHandler serves each project's settings with a per-project ETag. Until
+// settings load it serves the safe default, which keeps replay off.
+func configHandler(keys *writeKeyCache, settings *settingsCache) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, failure := authorizeProject(r, keys); failure != nil {
+		projectID, failure := authorizeProject(r, keys)
+		if failure != nil {
 			writeError(w, *failure)
 			return
 		}
@@ -99,9 +91,10 @@ func configHandler(keys *writeKeyCache) http.HandlerFunc {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "private, no-cache")
-		w.Header().Set("ETag", etag)
+		config, _ := settings.config(projectID)
+		w.Header().Set("ETag", config.etag)
 		r.Header.Del("Range")
-		http.ServeContent(w, r, "", time.Time{}, strings.NewReader(safeConfig))
+		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(config.body))
 	}
 }
 

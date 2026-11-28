@@ -48,6 +48,8 @@ func provisionPostgresRole(ctx context.Context, tx pgx.Tx, database, password st
 		"GRANT SELECT, INSERT, UPDATE, DELETE ON sessions TO path_api",
 		// Saved reports and defined events are the dashboard's only analytics writes.
 		"GRANT SELECT, INSERT, UPDATE, DELETE ON saved_reports, defined_events TO path_api",
+		// Owners and admins edit replay and remote-config settings.
+		"GRANT SELECT, INSERT, UPDATE ON project_settings TO path_api",
 	}
 	for _, query := range queries {
 		if _, err := tx.Exec(ctx, query); err != nil {

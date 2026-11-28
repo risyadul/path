@@ -103,7 +103,8 @@ func setupCollector(ctx context.Context, conn *pgx.Conn, cfg collectorConfig) er
 	return tx.Commit(ctx)
 }
 
-// provisionCollectorRole leaves the role able to read write_keys and nothing else.
+// provisionCollectorRole leaves the role able to read write_keys and
+// project_settings and nothing else.
 func provisionCollectorRole(ctx context.Context, tx pgx.Tx, database, password string) error {
 	if _, err := tx.Exec(ctx, `DO $$
 	BEGIN
@@ -132,6 +133,7 @@ func provisionCollectorRole(ctx context.Context, tx pgx.Tx, database, password s
 		"REVOKE ALL ON ALL TABLES IN SCHEMA public FROM path_collector",
 		"REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM path_collector",
 		"GRANT SELECT ON TABLE public.write_keys TO path_collector",
+		"GRANT SELECT ON TABLE public.project_settings TO path_collector",
 	}
 	for _, query := range queries {
 		if _, err := tx.Exec(ctx, query); err != nil {

@@ -43,6 +43,9 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	// Requests fail closed with 503 until the first key snapshot loads.
 	keys := newWriteKeyCache()
 	go keys.refresh(ctx, logger, postgresKeyLoader(cfg.postgres))
+	settings := newSettingsCache()
+	go settings.refresh(ctx, logger, postgresSettingsLoader(cfg.postgres))
+	store := clickHouseStore{client: client}
 
 	server := &http.Server{
 		Addr: cfg.address,
@@ -50,7 +53,8 @@ func run(ctx context.Context, logger *slog.Logger) error {
 			logger:       logger,
 			clickHouse:   client.Ping,
 			keys:         keys,
-			store:        clickHouseStore{client: client},
+			store:        store,
+			settings:     settings,
 			batchBudget:  cfg.batchBudget,
 			trustedProxy: cfg.trustedProxy,
 			perIPLimit:   cfg.perIPLimit,
