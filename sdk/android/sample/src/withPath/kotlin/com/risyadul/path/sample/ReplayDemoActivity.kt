@@ -37,6 +37,8 @@ class ReplayDemoActivity : Activity() {
             LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(padding, padding, padding, padding)
+                // Adds the system bar insets to the padding on Android 15+ edge-to-edge windows.
+                fitsSystemWindows = true
             }
         root.addView(consentButtons(), matchWidth())
         root.addView(header(), matchWidth())

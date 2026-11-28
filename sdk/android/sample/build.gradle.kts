@@ -26,6 +26,8 @@ android {
             libs.versions.targetSdk
                 .get()
                 .toInt()
+        versionCode = 1
+        versionName = "0.1.0"
         buildConfigField("String", "PATH_ENDPOINT", buildConfigString(pathEndpoint))
         buildConfigField("String", "PATH_WRITE_KEY", buildConfigString(pathWriteKey))
     }

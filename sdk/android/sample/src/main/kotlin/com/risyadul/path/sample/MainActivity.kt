@@ -42,6 +42,8 @@ class MainActivity : Activity() {
         val root =
             LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
+                // Keeps the buttons clear of the status bar when Android 15+ draws edge to edge.
+                fitsSystemWindows = true
                 addView(
                     actions,
                     LinearLayout.LayoutParams(
