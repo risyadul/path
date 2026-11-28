@@ -27,24 +27,29 @@ func TestLoadConfig(t *testing.T) {
 		{name: "missing API password", key: "POSTGRES_API_PASSWORD", wantErr: "POSTGRES_API_PASSWORD"},
 		{name: "duplicate Postgres password", key: "POSTGRES_API_PASSWORD", value: "postgres-admin-test", wantErr: "POSTGRES_API_PASSWORD"},
 		{name: "reserved Postgres user", key: "POSTGRES_USER", value: "path_api", wantErr: "path_api is reserved"},
+		{name: "reserved collector user", key: "POSTGRES_USER", value: "path_collector", wantErr: "path_collector is reserved"},
+		{name: "missing collector password", key: "POSTGRES_COLLECTOR_PASSWORD", wantErr: "POSTGRES_COLLECTOR_PASSWORD"},
+		{name: "collector reuses API password", key: "POSTGRES_COLLECTOR_PASSWORD", value: "postgres-api-test", wantErr: "must differ"},
+		{name: "collector reuses admin password", key: "POSTGRES_COLLECTOR_PASSWORD", value: "postgres-admin-test", wantErr: "must differ"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			env := map[string]string{
-				"CLICKHOUSE_URL":             "http://clickhouse:8123",
-				"CLICKHOUSE_USER":            "path_ch_admin",
-				"CLICKHOUSE_PASSWORD":        "clickhouse-admin-test",
-				"CLICKHOUSE_INGEST_PASSWORD": "clickhouse-ingest-test",
-				"CLICKHOUSE_QUERY_PASSWORD":  "clickhouse-query-test",
-				"PATH_NETWORK_SUBNET":        "172.31.242.0/24",
-				"PATH_COLLECTOR_IP":          "172.31.242.10",
-				"PATH_API_IP":                "172.31.242.11",
-				"PATH_MIGRATE_IP":            "172.31.242.12",
-				"POSTGRES_HOST":              "postgres",
-				"POSTGRES_DB":                "path",
-				"POSTGRES_USER":              "path_pg_admin",
-				"POSTGRES_PASSWORD":          "postgres-admin-test",
-				"POSTGRES_API_PASSWORD":      "postgres-api-test",
+				"CLICKHOUSE_URL":              "http://clickhouse:8123",
+				"CLICKHOUSE_USER":             "path_ch_admin",
+				"CLICKHOUSE_PASSWORD":         "clickhouse-admin-test",
+				"CLICKHOUSE_INGEST_PASSWORD":  "clickhouse-ingest-test",
+				"CLICKHOUSE_QUERY_PASSWORD":   "clickhouse-query-test",
+				"PATH_NETWORK_SUBNET":         "172.31.242.0/24",
+				"PATH_COLLECTOR_IP":           "172.31.242.10",
+				"PATH_API_IP":                 "172.31.242.11",
+				"PATH_MIGRATE_IP":             "172.31.242.12",
+				"POSTGRES_HOST":               "postgres",
+				"POSTGRES_DB":                 "path",
+				"POSTGRES_USER":               "path_pg_admin",
+				"POSTGRES_PASSWORD":           "postgres-admin-test",
+				"POSTGRES_API_PASSWORD":       "postgres-api-test",
+				"POSTGRES_COLLECTOR_PASSWORD": "postgres-collector-test",
 			}
 			if tt.key != "" {
 				env[tt.key] = tt.value
@@ -60,8 +65,48 @@ func TestLoadConfig(t *testing.T) {
 				t.Fatal(err)
 			}
 			if cfg.collectorIP.String() != env["PATH_COLLECTOR_IP"] || cfg.apiIP.String() != env["PATH_API_IP"] ||
-				cfg.postgres.User != env["POSTGRES_USER"] || cfg.postgresAPIPassword != env["POSTGRES_API_PASSWORD"] {
+				cfg.postgres.User != env["POSTGRES_USER"] || cfg.postgresAPIPassword != env["POSTGRES_API_PASSWORD"] ||
+				cfg.collector.password != env["POSTGRES_COLLECTOR_PASSWORD"] || cfg.collector.bootstrap != nil {
 				t.Fatal("migration config did not preserve service endpoints and credentials")
+			}
+		})
+	}
+}
+
+func TestLoadBootstrapProject(t *testing.T) {
+	const key = "path-fake-bootstrap-write-key-0123456789"
+	const id = "0B9B7A46-8F0F-4F4E-9D3E-2F4C51B2B8A1"
+	tests := []struct {
+		name          string
+		env           map[string]string
+		wantErr       string
+		wantName      string
+		wantBootstrap bool
+	}{
+		{name: "unset"},
+		{name: "default name", env: map[string]string{"PATH_BOOTSTRAP_PROJECT_ID": id, "PATH_BOOTSTRAP_WRITE_KEY": key}, wantName: defaultProjectName, wantBootstrap: true},
+		{name: "custom name", env: map[string]string{"PATH_BOOTSTRAP_PROJECT_ID": id, "PATH_BOOTSTRAP_PROJECT_NAME": "Demo", "PATH_BOOTSTRAP_WRITE_KEY": key}, wantName: "Demo", wantBootstrap: true},
+		{name: "key without ID", env: map[string]string{"PATH_BOOTSTRAP_WRITE_KEY": key}, wantErr: "together"},
+		{name: "name only", env: map[string]string{"PATH_BOOTSTRAP_PROJECT_NAME": "Demo"}, wantErr: "together"},
+		{name: "invalid ID", env: map[string]string{"PATH_BOOTSTRAP_PROJECT_ID": "project-1", "PATH_BOOTSTRAP_WRITE_KEY": key}, wantErr: "UUID"},
+		{name: "short key", env: map[string]string{"PATH_BOOTSTRAP_PROJECT_ID": id, "PATH_BOOTSTRAP_WRITE_KEY": "short"}, wantErr: "PATH_BOOTSTRAP_WRITE_KEY"},
+		{name: "key with spaces", env: map[string]string{"PATH_BOOTSTRAP_PROJECT_ID": id, "PATH_BOOTSTRAP_WRITE_KEY": key + " leaked"}, wantErr: "PATH_BOOTSTRAP_WRITE_KEY"},
+		{name: "long name", env: map[string]string{"PATH_BOOTSTRAP_PROJECT_ID": id, "PATH_BOOTSTRAP_PROJECT_NAME": strings.Repeat("n", 256), "PATH_BOOTSTRAP_WRITE_KEY": key}, wantErr: "NAME"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			project, err := loadBootstrapProject(func(name string) string { return tt.env[name] })
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) || strings.Contains(err.Error(), key) {
+					t.Fatalf("got %v, want redacted error containing %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil || (project != nil) != tt.wantBootstrap {
+				t.Fatalf("got %+v, %v", project, err)
+			}
+			if project != nil && (project.name != tt.wantName || project.id != strings.ToLower(id) || project.key != key) {
+				t.Fatalf("unexpected project %+v", project)
 			}
 		})
 	}

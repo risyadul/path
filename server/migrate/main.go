@@ -30,6 +30,7 @@ type config struct {
 	apiIP               netip.Addr
 	postgres            *pgx.ConnConfig
 	postgresAPIPassword string
+	collector           collectorConfig
 }
 
 func main() {
@@ -90,6 +91,13 @@ func loadConfig(args []string, getenv func(string) string) (config, error) {
 	if pgConfig.User == postgresAPIRole || apiPassword == "" || apiPassword == pgConfig.Password {
 		return config{}, errors.New("POSTGRES_API_PASSWORD must be nonempty and distinct from the Postgres admin password; path_api is reserved")
 	}
+	if pgConfig.User == postgresCollectorRole {
+		return config{}, errors.New("path_collector is reserved for the collector")
+	}
+	collector, err := loadCollectorConfig(getenv, pgConfig.Password, apiPassword)
+	if err != nil {
+		return config{}, err
+	}
 	return config{
 		origin:              origin,
 		admin:               admin,
@@ -100,6 +108,7 @@ func loadConfig(args []string, getenv func(string) string) (config, error) {
 		apiIP:               apiIP,
 		postgres:            pgConfig,
 		postgresAPIPassword: apiPassword,
+		collector:           collector,
 	}, nil
 }
 
@@ -138,6 +147,9 @@ func run(ctx context.Context, cfg config) error {
 		return fmt.Errorf("ClickHouse: %w", err)
 	}
 	if err := migratePostgres(ctx, pg, cfg.postgresAPIPassword, pgMigrations); err != nil {
+		return fmt.Errorf("Postgres: %w", err)
+	}
+	if err := setupCollector(ctx, pg, cfg.collector); err != nil {
 		return fmt.Errorf("Postgres: %w", err)
 	}
 	if err := migrateClickHouse(ctx, ch, chMigrations); err != nil {
