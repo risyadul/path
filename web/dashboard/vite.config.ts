@@ -17,6 +17,9 @@ export default defineConfig({
     manifest: true,
     // AbortSignal.any (API timeouts) needs these versions; see README "Supported browsers".
     target: ["chrome116", "edge116", "firefox124", "safari17.4"],
+    // The lazily loaded ECharts runtime is ~520 kB minified; the gzip budgets in
+    // scripts/check-bundle-size.mjs are the real limits.
+    chunkSizeWarningLimit: 600,
   },
   test: {
     environment: "jsdom",

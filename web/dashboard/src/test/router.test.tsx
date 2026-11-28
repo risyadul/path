@@ -9,6 +9,7 @@ import {
   it,
   vi,
 } from "vitest"
+import type { InsightsSearch } from "@/features/insights/insights-search"
 import type { Route as InsightsRoute } from "@/routes/_app/insights"
 import { apiError, installApi, me } from "./api"
 import { renderDashboard, searchOf } from "./render"
@@ -25,7 +26,9 @@ const destinations = [
   ["Settings", "/settings"],
 ] as const
 
-const placeholders = destinations.filter(([label]) => label !== "Live")
+const placeholders = destinations.filter(
+  ([label]) => !["Live", "Insights"].includes(label),
+)
 
 const detailDestinations = [
   ["User", "/users/example", "Users"],
@@ -258,12 +261,7 @@ describe("dashboard routing", () => {
   it("round-trips typed Insights search through the URL", async () => {
     expectTypeOf<
       (typeof InsightsRoute)["types"]["fullSearchSchema"]
-    >().branded.toEqualTypeOf<{
-      project?: string
-      from?: string
-      to?: string
-      granularity: "hour" | "day" | "week" | "month"
-    }>()
+    >().branded.toEqualTypeOf<{ project?: string } & InsightsSearch>()
 
     signedIn()
     const { router, unmount } = renderDashboard("/live?project=p1")
@@ -315,14 +313,14 @@ describe("dashboard routing", () => {
       act(() => {
         void router.navigate({
           to: "/insights",
-          search: { [key]: date, granularity: "month" },
+          search: { [key]: date, granularity: "week" },
         })
       })
       await waitFor(() => {
         const search = new URLSearchParams(router.history.location.search)
         expect(Object.fromEntries(search)).toEqual({
           project: "p1",
-          granularity: "month",
+          granularity: "week",
         })
       })
     },

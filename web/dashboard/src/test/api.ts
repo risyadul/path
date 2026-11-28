@@ -104,7 +104,8 @@ export function makeEvent(overrides: Partial<PathEvent> = {}): PathEvent {
 export function installLayout({ viewport = 640 }: { viewport?: number } = {}) {
   const isScroller = (element: Element) =>
     element instanceof HTMLElement &&
-    element.dataset.testid === "event-scroller"
+    (element.dataset.testid === "event-scroller" ||
+      element.dataset.testid === "person-scroller")
   const viewportHeight = vi
     .spyOn(Element.prototype, "clientHeight", "get")
     .mockImplementation(function (this: Element) {
@@ -140,4 +141,41 @@ export function installLayout({ viewport = 640 }: { viewport?: number } = {}) {
     viewportWidth.mockRestore()
     rowHeight.mockRestore()
   }
+}
+
+export type CapturedRequest = {
+  url: URL
+  method: string
+  headers: Headers
+  body: unknown
+}
+
+/** Every request a stubbed `fetch` received, with JSON bodies parsed. */
+export function requests(
+  fetch: ReturnType<typeof installApi>,
+): CapturedRequest[] {
+  return fetch.mock.calls.map(([input, init]) => ({
+    url: urlOf(input),
+    method: (init?.method ?? "GET").toUpperCase(),
+    headers: new Headers(init?.headers),
+    body:
+      typeof init?.body === "string"
+        ? (JSON.parse(init.body) as unknown)
+        : undefined,
+  }))
+}
+
+/** Narrows away `undefined`/`null`, failing the test when it is missing. */
+export function defined<T>(value: T | null | undefined, what = "value"): T {
+  if (value === null || value === undefined) {
+    throw new Error(`Expected ${what} to be defined`)
+  }
+  return value
+}
+
+/** The JSON body a stubbed endpoint received, for `(url, init)` replies. */
+export function jsonBody(init: RequestInit | undefined): unknown {
+  return typeof init?.body === "string"
+    ? (JSON.parse(init.body) as unknown)
+    : undefined
 }
