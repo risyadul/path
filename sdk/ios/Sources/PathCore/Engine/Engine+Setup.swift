@@ -140,7 +140,7 @@ extension Engine {
       return
     }
     guard flushTimer == nil, let configuration else { return }
-    let interval = max(1, configuration.options.flushInterval)
+    let interval = configuration.options.effectiveFlushInterval
     let timer = DispatchSource.makeTimerSource(queue: queue)
     timer.schedule(deadline: .now() + interval, repeating: interval, leeway: .seconds(1))
     timer.setEventHandler { [weak self] in self?.requestFlush() }

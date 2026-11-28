@@ -97,6 +97,10 @@ package struct EngineEnvironment: Sendable {
       configuration.urlCache = nil
       configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
       configuration.httpMaximumConnectionsPerHost = 1
+      configuration.httpShouldSetCookies = false
+      configuration.urlCredentialStorage = nil
+      // A stalled upload gives up and retries with backoff instead of holding the batch.
+      configuration.timeoutIntervalForResource = 60
       return URLSession(configuration: configuration)
     },
     observesLifecycle: true,
