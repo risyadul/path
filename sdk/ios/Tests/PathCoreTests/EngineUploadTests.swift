@@ -61,24 +61,31 @@ struct EngineUploadTests {
     #expect(harness.pendingCount() == 0)
   }
 
-  @Test func deletesFinalResultsAndResendsRetriesUnderANewBatchID() async throws {
+  @Test func deletesFinalResultsAndResendsRetriesUnderTheSameBatchID() async throws {
     let harness = EngineHarness()
     harness.setUp()
     for name in ["A", "B", "C"] {
       harness.engine.submit(.track(name, properties: [:]))
     }
-    harness.enqueue(.results(["accepted", "retry", "drop"]), .accepted(1))
+    harness.enqueue(.results(["accepted", "retry", "drop"]), .accepted(1), .accepted(1))
 
     #expect(await harness.engine.flushAndWait() == false)
     let pending = try harness.pendingEvents()
     #expect(pending.map { $0["event"] as? String } == ["B"])
+    // Events captured while the retry waits are not added to the retried batch.
+    harness.engine.submit(.track("D", properties: [:]))
 
     try await waitFor { harness.pendingCount() == 0 }
     let batches = try harness.batches()
-    #expect(batches.count == 2)
-    #expect(batches[0]["batch_id"] as? String != batches[1]["batch_id"] as? String)
-    let resent = (batches[1]["events"] as? [[String: Any]])?.map { $0["event"] as? String }
-    #expect(resent == ["B"])
+    #expect(batches.count == 3)
+    // The collector deduplicates its inserts by batch ID, so a retry must reuse it.
+    #expect(batches[0]["batch_id"] as? String == batches[1]["batch_id"] as? String)
+    #expect(batches[1]["batch_id"] as? String != batches[2]["batch_id"] as? String)
+    let names = batches.map { batch in
+      (batch["events"] as? [[String: Any]])?.map { $0["event"] as? String } ?? []
+    }
+    #expect(names[1] == ["B"])
+    #expect(names[2] == ["D"])
   }
 
   @Test func halvesTheBatchAfter413() async throws {
