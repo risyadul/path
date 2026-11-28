@@ -47,14 +47,25 @@ class SessionTest {
             session = policy.advance(session, now)
         }
         assertEquals(id, session.id)
-        val rotated = policy.advance(session, T0 + DAY)
+        session = policy.advance(session, T0 + DAY)
+        assertEquals(id, session.id)
+        val rotated = policy.advance(session, T0 + DAY + 1)
         assertNotEquals(id, rotated.id)
     }
 
     @Test
-    fun rotatesWhenTheClockMovesBeforeTheSessionStart() {
+    fun outOfOrderEventsWithinAMinuteBeforeTheStartKeepTheSession() {
         val first = policy.advance(null, T0)
-        assertNotEquals(first.id, policy.advance(first, T0 - 1).id)
+        val early = policy.advance(first, T0 - MINUTE)
+        assertEquals(first.id, early.id)
+        assertEquals(T0, early.startedAt)
+        assertEquals(T0, early.lastActivityAt)
+    }
+
+    @Test
+    fun rotatesWhenTheClockMovesMoreThanAMinuteBeforeTheSessionStart() {
+        val first = policy.advance(null, T0)
+        assertNotEquals(first.id, policy.advance(first, T0 - MINUTE - 1).id)
     }
 
     @Test

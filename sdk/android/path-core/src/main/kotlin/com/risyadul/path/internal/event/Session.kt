@@ -11,19 +11,25 @@ internal class Session(
     val lastActivityAt: Long,
 )
 
-/** Rotates the session after [idleMillis] without events or [maxMillis] after it started. */
+/**
+ * Rotates the session after more than [idleMillis] without events or more than [maxMillis] after
+ * it started. Calls are timestamped on their caller threads, so events can reach the worker
+ * slightly out of order: a timestamp up to [backwardToleranceMillis] before the session start
+ * stays in the session; a larger backward step (a clock change) starts a new one.
+ */
 internal class SessionPolicy(
     private val uuid: Uuid7,
     private val idleMillis: Long = IDLE_MILLIS,
     private val maxMillis: Long = MAX_MILLIS,
+    private val backwardToleranceMillis: Long = BACKWARD_TOLERANCE_MILLIS,
 ) {
     fun isExpired(
         current: Session,
         now: Long,
     ): Boolean =
         now - current.lastActivityAt > idleMillis ||
-            now - current.startedAt >= maxMillis ||
-            now < current.startedAt
+            now - current.startedAt > maxMillis ||
+            current.startedAt - now > backwardToleranceMillis
 
     /** Returns the session for an event at [now]; a different instance id means it rotated. */
     fun advance(
@@ -39,6 +45,7 @@ internal class SessionPolicy(
     companion object {
         const val IDLE_MILLIS = 30 * 60 * 1000L
         const val MAX_MILLIS = 24 * 60 * 60 * 1000L
+        const val BACKWARD_TOLERANCE_MILLIS = 60 * 1000L
     }
 }
 

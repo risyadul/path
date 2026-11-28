@@ -44,8 +44,9 @@ is being copied drops that one call.
 - **Consent.** Nothing is recorded or sent before `optIn()`. `optOut()` deletes queued events.
 - **Events** follow `spec/schema/v1/event.json`: UUIDv7 `event_id`, ISO-8601 timestamps with the
   local offset, a persisted UUIDv7 `anonymous_id`, a per-install random `context.device.id`
-  (never an advertising or hardware id), and a UUIDv7 `session_id` that rotates after 30 minutes
-  without events or 24 hours after it started. `screen.seq` counts screens within a session.
+  (never an advertising or hardware id), and a UUIDv7 `session_id` that rotates after more than
+  30 minutes without events, more than 24 hours after it started, or when the clock moves more
+  than 60 s before its start (smaller out-of-order steps stay in the session). `screen.seq` counts screens within a session.
   Property values are sent as strings (strings, numbers, booleans, chars and enums; other values
   are skipped). Names and strings are cut to 255 code points and at most 254 properties are kept.
   `identify` and `alias` send `$identify` / `$alias`; `alias(userId, previousId)` defaults
