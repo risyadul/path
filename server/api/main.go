@@ -58,6 +58,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		auth:         store,
 		projects:     store,
 		events:       clickHouseEvents{client: client},
+		analytics:    clickHouseAnalytics{client: client},
 		passwords:    passwords,
 		limiter:      newLoginLimiter(time.Now),
 		cookie:       cookieConfig{insecure: cfg.insecureCookies},

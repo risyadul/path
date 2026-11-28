@@ -122,11 +122,45 @@ func (s *fakeEventStore) Event(_ context.Context, _ string, eventID string) (eve
 	return found, nil
 }
 
+// fakeAnalytics records the last validated query and returns canned results.
+type fakeAnalytics struct {
+	lastCall string
+	last     any
+	failErr  error
+}
+
+func (f *fakeAnalytics) record(call string, q any) error {
+	f.lastCall, f.last = call, q
+	return f.failErr
+}
+
+func (f *fakeAnalytics) EventNames(_ context.Context, _ string, search string, limit int) ([]eventName, error) {
+	return []eventName{{Event: "Order Created", Type: "track", Count30d: 3, LastSeen: formatMillis(0)}},
+		f.record("EventNames", [2]any{search, limit})
+}
+
+func (f *fakeAnalytics) PropertyKeys(_ context.Context, _ string, event string) ([]propertyKey, error) {
+	return []propertyKey{{Key: "plan", Kind: filterKindProperty}}, f.record("PropertyKeys", event)
+}
+
+func (f *fakeAnalytics) Insights(_ context.Context, _ string, q insightsQuery) (insightsResponse, error) {
+	return insightsResponse{Series: []insightsSeriesResult{}}, f.record("Insights", q)
+}
+
+func (f *fakeAnalytics) Funnel(_ context.Context, _ string, q funnelQuery) (funnelResponse, error) {
+	return funnelResponse{Steps: []funnelStepResult{}}, f.record("Funnel", q)
+}
+
+func (f *fakeAnalytics) Retention(_ context.Context, _ string, q retentionQuery) (retentionResponse, error) {
+	return retentionResponse{Cohorts: []retentionCohort{}}, f.record("Retention", q)
+}
+
 type testServer struct {
-	handler http.Handler
-	auth    *fakeAuthStore
-	events  *fakeEventStore
-	clock   *fakeClock
+	handler   http.Handler
+	auth      *fakeAuthStore
+	events    *fakeEventStore
+	analytics *fakeAnalytics
+	clock     *fakeClock
 }
 
 func newTestServer(t *testing.T) *testServer {
@@ -142,12 +176,14 @@ func newTestServer(t *testing.T) *testServer {
 	clock := &fakeClock{t: time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)}
 	auth := &fakeAuthStore{hash: hash, sessions: map[string]session{}}
 	events := &fakeEventStore{detail: map[string]event{}}
+	analytics := &fakeAnalytics{}
 	ok := func(context.Context) error { return nil }
 	handler := newHandler(&api{
 		logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
 		auth:       auth,
 		projects:   fakeProjectStore{},
 		events:     events,
+		analytics:  analytics,
 		passwords:  checker,
 		limiter:    newLoginLimiter(clock.now),
 		cookie:     cookieConfig{},
@@ -155,7 +191,7 @@ func newTestServer(t *testing.T) *testServer {
 		clickHouse: ok,
 		postgres:   ok,
 	})
-	return &testServer{handler: handler, auth: auth, events: events, clock: clock}
+	return &testServer{handler: handler, auth: auth, events: events, analytics: analytics, clock: clock}
 }
 
 type request struct {
