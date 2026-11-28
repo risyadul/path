@@ -1,0 +1,113 @@
+// Path session replay wire format, version 1.
+//
+// SDKs upload one ReplayChunk per request: POST /v1/replay with
+// `Authorization: Bearer <write key>`, `Content-Type: application/x-protobuf`
+// and `Content-Encoding: gzip`. A chunk is at most 1 MiB before compression;
+// SDKs aim for 64 KiB or less after compression.
+//
+// Replay is masked on the device before encoding: text, inputs and images are
+// painted over with solid blocks unless explicitly unmasked. Secure and
+// password inputs are always masked. Nothing masked may leave the device.
+//
+// (project_id, session_id, chunk_index) identifies a chunk. Resending the same
+// chunk replaces the stored object, so uploads are idempotent.
+syntax = "proto3";
+
+package path.replay.v1;
+
+option java_package = "com.risyadul.path.replay.wire";
+option java_multiple_files = true;
+
+message ReplayChunk {
+  // Always 1 for this schema.
+  uint32 schema_version = 1;
+  // UUIDv7 of the analytics session; matches events.session_id.
+  string session_id = 2;
+  // UUIDv7 anonymous id; matches events.anonymous_id.
+  string anonymous_id = 3;
+  // Current user id, empty when not identified.
+  string user_id = 4;
+  // Starts at 0 for each session and increases by 1 per chunk.
+  uint64 chunk_index = 5;
+  // Unix epoch milliseconds of the first and last record in this chunk.
+  int64 started_at_ms = 6;
+  int64 ended_at_ms = 7;
+  ReplayContext context = 8;
+  // Ordered by t_ms.
+  repeated Record records = 9;
+}
+
+message ReplayContext {
+  string app_version = 1;
+  string app_build = 2;
+  string os_name = 3;
+  string os_version = 4;
+  string device_model = 5;
+  string sdk_name = 6;
+  string sdk_version = 7;
+}
+
+message Record {
+  // Unix epoch milliseconds.
+  int64 t_ms = 1;
+  oneof kind {
+    Frame frame = 2;
+    Touch touch = 3;
+    ScreenChange screen = 4;
+    EventMarker event = 5;
+    Viewport viewport = 6;
+  }
+}
+
+// A full, already-masked screenshot of the app window.
+message Frame {
+  // WebP (Android) or JPEG (iOS) bytes; see `format`.
+  bytes image = 1;
+  ImageFormat format = 2;
+  uint32 width_px = 3;
+  uint32 height_px = 4;
+  // Image pixels per dp (Android) or point (iOS) of the viewport.
+  float px_per_dp = 5;
+}
+
+enum ImageFormat {
+  IMAGE_FORMAT_UNSPECIFIED = 0;
+  IMAGE_FORMAT_WEBP = 1;
+  IMAGE_FORMAT_JPEG = 2;
+}
+
+message Touch {
+  enum Phase {
+    PHASE_UNSPECIFIED = 0;
+    PHASE_DOWN = 1;
+    PHASE_MOVE = 2;
+    PHASE_UP = 3;
+    PHASE_CANCEL = 4;
+  }
+  Phase phase = 1;
+  // Position in dp/points relative to the viewport's top-left corner.
+  float x_dp = 2;
+  float y_dp = 3;
+  uint32 pointer_id = 4;
+}
+
+// Mirrors the analytics screen context.
+message ScreenChange {
+  string name = 1;
+  uint64 seq = 2;
+}
+
+// Links an analytics event to the replay timeline.
+message EventMarker {
+  string event_id = 1;
+  string name = 2;
+  string type = 3;
+}
+
+// Emitted at the start of a chunk and whenever the window size changes.
+message Viewport {
+  float width_dp = 1;
+  float height_dp = 2;
+  // 0 = portrait, 1 = landscape.
+  uint32 orientation = 3;
+}
