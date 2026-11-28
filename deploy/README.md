@@ -15,13 +15,23 @@ The first build compiles the pinned MinIO server and client from source. CI buil
 
 ## Network and credentials
 
-HAProxy publishes `http://127.0.0.1:18080` and forwards TCP to Caddy. Set `PATH_HTTP_PORT` to change the host port. `/healthz` and `/v1/*` route to the collector, and `/api/healthz` routes to the API. Each service's `/readyz` endpoint is reachable from inside Compose on port 8080.
+HAProxy publishes `http://127.0.0.1:18080` and forwards TCP to Caddy. Set `PATH_HTTP_PORT` to change the host port. `/healthz` and `/v1/*` route to the collector, and `/api/*` routes to the API. Every other path serves the dashboard. Each service's `/readyz` endpoint is reachable from inside Compose on port 8080; the edge returns 404 for `/readyz`.
 
 ClickHouse HTTP (8123), Postgres (5432), and MinIO S3 (9000) are reachable on the Compose network. If the default `172.31.242.0/24` network conflicts with another network, set `PATH_NETWORK_SUBNET`, `PATH_NETWORK_IP_RANGE`, `PATH_COLLECTOR_IP`, `PATH_API_IP`, `PATH_MIGRATE_IP`, `PATH_CADDY_IP`, and `PATH_EDGE_IP` together. Pick five distinct IPv4 service addresses outside the dynamic range and leave the gateway available. The default dynamic range is `172.31.242.128/25`. Recreate the Compose network after changing these settings.
 
 The ClickHouse migration user uses SHA-256 authentication and accepts connections from the migrator's fixed IP or IPv4 loopback. The migrator provisions `path_ingest` for inserts and `path_query` for read-only queries. Each account accepts connections only from its service's fixed IPv4 address. The query profile caps each query at 15 seconds and 512 MiB.
 
-The migrator uses the Postgres admin credentials to create the API's `path_api` login. Set a separate `POSTGRES_API_PASSWORD` in `deploy/.env`. The API currently only checks connectivity, so its login has no application table grants or schema creation privileges. Postgres and MinIO each have a 512 MiB container memory limit. The migrator and HAProxy each have a 128 MiB limit.
+The migrator uses the Postgres admin credentials to create the API's `path_api` login. Set a separate `POSTGRES_API_PASSWORD` in `deploy/.env`. The login can read `users`, `projects` and `members`, and read and write `sessions`. It has no access to `write_keys` and cannot create schema objects. Postgres and MinIO each have a 512 MiB container memory limit. The migrator and HAProxy each have a 128 MiB limit.
+
+## Dashboard and API
+
+The `caddy` image is built from `deploy/caddy/Dockerfile`. It builds `web/dashboard` with pnpm and copies `dist/` into the image, so the first build downloads Node packages. Caddy serves `index.html` for dashboard routes with `Cache-Control: no-cache`, and hashed files under `/assets/` with a one-year immutable cache. A missing asset returns 404. Dashboard and API responses carry a strict Content Security Policy (`default-src 'self'; frame-ancestors 'none'`) and related security headers. Serve the public site over HTTPS and add HSTS at the TLS terminator.
+
+Set `PATH_BOOTSTRAP_ADMIN_EMAIL` and `PATH_BOOTSTRAP_ADMIN_PASSWORD` (at least 12 characters) to create the first dashboard account. The migrator creates the account once, stores an argon2id hash, and makes it an owner of every project that exists when it runs. Later runs leave the password unchanged. Remove the password from `deploy/.env` after the first start if you do not need it for reruns.
+
+Signing in sets an HttpOnly, SameSite=Strict session cookie named `__Host-path_session` with a 14-day sliding expiry. Browsers accept it only over HTTPS. For plain-HTTP localhost, `deploy/.env.example` sets `PATH_INSECURE_COOKIES=1`, which names the cookie `path_session` and drops `Secure`. Never set it on a public deployment. The API rate-limits sign-in attempts per client address and failed attempts per email, in memory per API process. State-changing API requests must send `X-Path-CSRF: 1`. The endpoints are described in [`spec/openapi/api.v1.yaml`](../spec/openapi/api.v1.yaml).
+
+API reads from ClickHouse use bound query parameters, `readonly=2`, result row and byte caps, and a 10-second deadline. ClickHouse cancels a read when the API drops the request. The `path_query_limits` profile pins `max_execution_time` at 15 seconds as a server-side cap.
 
 The migrator also creates the collector's `path_collector` login with `POSTGRES_COLLECTOR_PASSWORD`. That role can only read `write_keys` and holds at most four connections. Server images build from the repository root because `server/go.mod` uses the local `spec` module; the root `.dockerignore` sends only `server/` and `spec/`.
 

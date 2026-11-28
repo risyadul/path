@@ -89,6 +89,9 @@ services:
       PATH_COLLECTOR_IP: ${PATH_COLLECTOR_IP:-172.31.242.10}
       PATH_API_IP: ${PATH_API_IP:-172.31.242.11}
       PATH_MIGRATE_IP: ${PATH_MIGRATE_IP:-172.31.242.12}
+      # Optional first dashboard account; created once, then left unchanged.
+      PATH_BOOTSTRAP_ADMIN_EMAIL: ${PATH_BOOTSTRAP_ADMIN_EMAIL:-}
+      PATH_BOOTSTRAP_ADMIN_PASSWORD: ${PATH_BOOTSTRAP_ADMIN_PASSWORD:-}
     networks:
       default:
         ipv4_address: ${PATH_MIGRATE_IP:-172.31.242.12}
@@ -150,6 +153,10 @@ services:
       <<: *postgres-connection
       POSTGRES_USER: path_api
       POSTGRES_PASSWORD: ${POSTGRES_API_PASSWORD:?set POSTGRES_API_PASSWORD in deploy/.env}
+      PATH_CADDY_IP: ${PATH_CADDY_IP:-172.31.242.13}
+      # 1 only for plain-HTTP localhost; production must serve the dashboard over HTTPS.
+      PATH_INSECURE_COOKIES: ${PATH_INSECURE_COOKIES:-0}
+      GOMEMLIMIT: 192MiB
     networks:
       default:
         ipv4_address: ${PATH_API_IP:-172.31.242.11}
@@ -168,7 +175,10 @@ services:
       retries: 6
 
   caddy:
-    image: caddy:2.11.9-alpine
+    build:
+      context: ../web/dashboard
+      dockerfile: ../../deploy/caddy/Dockerfile
+    image: path-caddy:2.11.9-dashboard
     mem_limit: 512m
     environment:
       GOMEMLIMIT: 410MiB
@@ -195,7 +205,8 @@ services:
         - CMD-SHELL
         - >-
           wget -q -O /dev/null http://127.0.0.1:8080/healthz &&
-          wget -q -O /dev/null http://127.0.0.1:8080/api/healthz
+          wget -q -O /dev/null http://127.0.0.1:8080/api/healthz &&
+          wget -q -O /dev/null http://127.0.0.1:8080/
       interval: 5s
       timeout: 3s
       retries: 6

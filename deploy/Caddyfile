@@ -21,6 +21,21 @@
 	}
 }
 
+# Applied to the dashboard and the API. The dashboard bundle loads only
+# same-origin scripts, styles, fonts and images.
+(security_headers) {
+	header {
+		Content-Security-Policy "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy no-referrer
+		Cross-Origin-Opener-Policy same-origin
+		Cross-Origin-Resource-Policy same-origin
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+		-Server
+	}
+}
+
 :8080 {
 	# The upstream HTTP transport can synthesize Content-Length: 0 for an empty POST.
 	@missingBatchLength {
@@ -47,7 +62,39 @@
 		reverse_proxy api:8080
 	}
 
-	handle {
+	handle /api/* {
+		import security_headers
+		request_body {
+			max_size 64KB
+		}
+		reverse_proxy api:8080 {
+			header_up X-Forwarded-For {client_ip}
+		}
+	}
+
+	# Service readiness stays inside the Compose network.
+	handle /readyz {
 		respond 404
+	}
+
+	# Vite content-hashes everything under /assets, so it can be cached forever.
+	# A missing asset is a 404, never the SPA shell.
+	handle /assets/* {
+		import security_headers
+		root * /srv/dashboard
+		encode zstd gzip
+		header Cache-Control "public, max-age=31536000, immutable"
+		file_server
+	}
+
+	# Dashboard routes fall back to index.html, which must be revalidated so a
+	# new deploy is picked up on the next navigation.
+	handle {
+		import security_headers
+		root * /srv/dashboard
+		encode zstd gzip
+		header Cache-Control "no-cache"
+		try_files {path} /index.html
+		file_server
 	}
 }
