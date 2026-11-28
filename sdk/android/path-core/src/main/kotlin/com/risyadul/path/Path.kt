@@ -114,7 +114,10 @@ public object Path {
         submit { Command.Reset }
     }
 
-    /** Adds super properties sent with every later `track`, `screen` and autocaptured event. Persisted. Null is ignored. */
+    /**
+     * Adds super properties sent with every later `track`, `screen` and autocaptured event.
+     * Persisted. Null is ignored.
+     */
     @JvmStatic
     public fun register(superProperties: Map<String, Any?>?) {
         submit {
