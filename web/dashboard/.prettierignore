@@ -3,3 +3,4 @@ coverage/
 .tanstack/
 pnpm-lock.yaml
 src/routeTree.gen.ts
+.omc
