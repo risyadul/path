@@ -108,3 +108,19 @@ func TestReadRowsErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestEscapeParam(t *testing.T) {
+	tests := map[string]string{
+		"x' OR 1=1 --":          "x' OR 1=1 --",
+		`trailing\`:             `trailing\\`,
+		`a\tb`:                  `a\\tb`,
+		"tab\tnewline\nnul\x00": `tab\tnewline\nnul\0`,
+		"cr\r":                  `cr\r`,
+		`>CardView(?::eq[(][0-9]+[)])?#cvPickup$`: `>CardView(?::eq[(][0-9]+[)])?#cvPickup$`,
+	}
+	for in, want := range tests {
+		if got := escapeParam(in); got != want {
+			t.Errorf("escapeParam(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

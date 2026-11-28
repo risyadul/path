@@ -55,7 +55,7 @@ func (c *Client) ReadRows(ctx context.Context, q ReadQuery, row func(json.RawMes
 		if !paramName.MatchString(name) {
 			return fmt.Errorf("invalid ClickHouse parameter name %q", name)
 		}
-		values.Set("param_"+name, q.Params[name])
+		values.Set("param_"+name, escapeParam(q.Params[name]))
 	}
 
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.origin+"?"+values.Encode(), strings.NewReader(q.SQL))
@@ -113,3 +113,11 @@ func (c *countingReader) Read(p []byte) (int, error) {
 	c.read += int64(n)
 	return n, err
 }
+
+// paramEscaper writes a value in ClickHouse's escaped text format, which is
+// how the server parses query parameter values: without it a backslash
+// starts an escape sequence (a trailing one fails the query and "\t"
+// becomes a tab), and a raw tab or newline ends the value early.
+var paramEscaper = strings.NewReplacer(`\`, `\\`, "\t", `\t`, "\n", `\n`, "\r", `\r`, "\x00", `\0`)
+
+func escapeParam(value string) string { return paramEscaper.Replace(value) }
