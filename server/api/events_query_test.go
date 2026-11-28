@@ -31,7 +31,7 @@ func (r *scriptedReader) ReadRows(ctx context.Context, q clickhouse.ReadQuery, r
 	return nil
 }
 
-const autocaptureRow = `{"event_id":"019bc460-d00a-7000-8000-000000000000","event":"$autocapture","type":"autocapture",
+const autocaptureRow = `{"event_id":"019bc460-d00a-7000-8000-000000000000","event":"$tap","type":"autocapture",
 "timestamp_ms":1795000000123,"received_at_ms":1795000000500,"anonymous_id":"019bc460-0000-7000-8000-00000000000a",
 "user_id":null,"person_id":"019bc460-0000-7000-8000-0000000000aa","session_id":"019bc460-0000-7000-8000-0000000000bb",
 "screen_name":"Checkout","screen_seq":4,"previous_screen":"Cart","properties_json":"{\"plan\":\"pro\"}","properties_truncated":false,
@@ -99,7 +99,7 @@ func TestLiveEventsQuery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `[{"event_id":"019bc460-d00a-7000-8000-000000000000","event":"$autocapture","type":"autocapture",` +
+	want := `[{"event_id":"019bc460-d00a-7000-8000-000000000000","event":"$tap","type":"autocapture",` +
 		`"timestamp":"2026-11-18T11:06:40.123Z","received_at":"2026-11-18T11:06:40.500Z",` +
 		`"anonymous_id":"019bc460-0000-7000-8000-00000000000a","user_id":null,"person_id":"019bc460-0000-7000-8000-0000000000dd",` +
 		`"session_id":"019bc460-0000-7000-8000-0000000000bb","screen":{"name":"Checkout","seq":4,"previous":"Cart"},` +

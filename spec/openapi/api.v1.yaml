@@ -803,7 +803,7 @@ components:
             - $ref: '#/components/schemas/NetworkCall'
       examples:
         - event_id: 019bc460-d00a-7000-8000-000000000000
-          event: $autocapture
+          event: $tap
           type: autocapture
           timestamp: '2026-11-18T11:06:40.123Z'
           received_at: '2026-11-18T11:06:40.500Z'

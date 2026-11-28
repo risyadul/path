@@ -41,7 +41,7 @@ func TestComposeDashboardLiveEvents(t *testing.T) {
 		eventRow(projectID, older, "Opened app", now.Add(-3*time.Second), nil),
 		// A retried copy of the same event lands as a second row until merges run.
 		eventRow(projectID, older, "Opened app", now.Add(-3*time.Second), nil),
-		eventRow(projectID, newer, "$autocapture", now.Add(-2*time.Second), map[string]any{
+		eventRow(projectID, newer, "$tap", now.Add(-2*time.Second), map[string]any{
 			"element_selector": "Button#pay", "element_path_id": "p1", "element_interaction": "tap",
 			"element_nodes": `[{"class":"android.widget.Button","text":"Pay"}]`, "element_target_text": "Pay",
 		}),
