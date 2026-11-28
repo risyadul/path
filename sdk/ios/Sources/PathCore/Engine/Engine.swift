@@ -92,7 +92,11 @@ package final class Engine: @unchecked Sendable {
 
   func perform(_ command: Command, at date: Date) {
     guard !isTripped else {
-      if case .background(let done) = command { done() }
+      switch command {
+      case .background(let done): done()
+      case .optOut: optOutAfterTrip()
+      default: break
+      }
       return
     }
     do {
@@ -103,6 +107,8 @@ package final class Engine: @unchecked Sendable {
   }
 
   private func handle(_ command: Command, at date: Date) throws {
+    // Written first, before setup or storage can fail, so consent survives either.
+    if case .optOut = command { setOptOutMarker(true) }
     if case .setup(let request) = command {
       return try setUp(request, at: date)
     }
@@ -199,6 +205,7 @@ package final class Engine: @unchecked Sendable {
   }
 
   private func setOptedIn(_ isOptedIn: Bool, store: EventStore) throws {
+    if isOptedIn { setOptOutMarker(false) }
     state.isOptedIn = isOptedIn
     try saveState()
     if isOptedIn {
@@ -227,7 +234,26 @@ package final class Engine: @unchecked Sendable {
     requestFlush()
   }
 
+  /// Best effort, so it never trips the kill switch: a marker that cannot be written leaves
+  /// the opt-out in the database, and a marker that cannot be removed keeps the user opted out.
+  func setOptOutMarker(_ isPresent: Bool) {
+    do {
+      try StorageLocation.setOptOutMarker(isPresent, in: environment.storageDirectory())
+    } catch {
+      log.debug("Could not update the opt-out marker (\(type(of: error)))")
+    }
+  }
+
   // MARK: Kill switch
+
+  /// Opting out still works after the kill switch: whatever storage still accepts is updated.
+  private func optOutAfterTrip() {
+    setOptOutMarker(true)
+    state.isOptedIn = false
+    try? saveState()
+    try? store?.deleteAllEvents()
+    log.debug("Opted out after the kill switch")
+  }
 
   /// Any internal error disables the SDK for the rest of the process instead of crashing the
   /// host app. Queued events stay on disk for the next launch.

@@ -4,6 +4,7 @@ import Foundation
 package enum StorageLocation {
   package static let directoryName = "com.risyadul.path"
   package static let databaseName = "path-v1.sqlite"
+  package static let optOutMarkerName = "opted-out"
   private static let databaseSuffixes = ["", "-wal", "-shm"]
 
   package static func defaultDirectory() throws -> URL {
@@ -33,6 +34,29 @@ package enum StorageLocation {
     for suffix in databaseSuffixes {
       try? FileManager.default.removeItem(atPath: path + suffix)
     }
+  }
+
+  /// Whether the user opted out. Kept outside the database so consent survives a database that
+  /// cannot be written or has to be recreated.
+  package static func hasOptOutMarker(in directory: URL) -> Bool {
+    FileManager.default.fileExists(atPath: markerPath(in: directory))
+  }
+
+  package static func setOptOutMarker(_ isPresent: Bool, in directory: URL) throws {
+    let manager = FileManager.default
+    let path = markerPath(in: directory)
+    if isPresent {
+      try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+      guard manager.createFile(atPath: path, contents: Data()) else {
+        throw CocoaError(.fileWriteUnknown)
+      }
+    } else if manager.fileExists(atPath: path) {
+      try manager.removeItem(atPath: path)
+    }
+  }
+
+  private static func markerPath(in directory: URL) -> String {
+    directory.appendingPathComponent(optOutMarkerName).path
   }
 
   private static func prepare(_ directory: URL) throws {

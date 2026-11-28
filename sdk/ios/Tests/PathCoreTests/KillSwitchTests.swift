@@ -72,4 +72,64 @@ struct KillSwitchTests {
     harness.engine.submit(.track("C", properties: [:]))
     #expect(harness.pendingCount() == 2)
   }
+
+  @Test func optOutIsHonouredAfterTheKillSwitchTrips() throws {
+    let harness = EngineHarness()
+    harness.setUp()
+    harness.engine.submit(.track("A", properties: [:]))
+    harness.engine.inspect { $0.trip(SQLiteError(code: 10, operation: "step")) }
+
+    harness.engine.submit(.optOut)
+    #expect(harness.pendingCount() == 0)
+    #expect(harness.engine.inspect { !$0.state.isOptedIn })
+    #expect(StorageLocation.hasOptOutMarker(in: harness.directory))
+
+    let relaunch = EngineHarness(directory: harness.directory)
+    relaunch.setUp(optIn: false)
+    #expect(relaunch.engine.inspect { !$0.state.isOptedIn })
+    withExtendedLifetime(harness) {}
+  }
+
+  @Test func theOptOutMarkerOverridesConsentStoredInTheDatabase() throws {
+    let harness = EngineHarness()
+    harness.setUp()
+    harness.engine.submit(.track("A", properties: [:]))
+    // As if opting out reached the marker but not the database before it failed.
+    try StorageLocation.setOptOutMarker(true, in: harness.directory)
+
+    let relaunch = EngineHarness(directory: harness.directory, host: harness.host)
+    relaunch.setUp(optIn: false)
+    #expect(relaunch.engine.inspect { !$0.state.isOptedIn })
+    #expect(relaunch.pendingCount() == 0)
+    #expect(relaunch.configRequests.isEmpty)
+
+    relaunch.engine.submit(.optIn)
+    #expect(relaunch.engine.inspect { $0.state.isOptedIn })
+    #expect(!StorageLocation.hasOptOutMarker(in: harness.directory))
+    withExtendedLifetime(harness) {}
+  }
+
+  @Test func optOutBeforeSetupOrWhileStorageIsUnavailableWritesTheMarker() throws {
+    let first = EngineHarness()
+    first.setUp()
+    first.engine.submit(.track("A", properties: [:]))
+    _ = first.pendingCount()
+
+    let early = EngineHarness(directory: first.directory)
+    early.engine.submit(.optOut)
+    early.setUp(optIn: false)
+    #expect(early.engine.inspect { !$0.state.isOptedIn })
+    #expect(early.pendingCount() == 0)
+
+    let locked = EngineHarness()
+    try FileManager.default.createDirectory(at: locked.directory, withIntermediateDirectories: true)
+    locked.isStorageAvailable = false
+    locked.setUp()
+    #expect(locked.engine.inspect { $0.deferredSetup != nil })
+    locked.isStorageAvailable = true
+    locked.engine.submit(.optOut)
+    #expect(locked.engine.inspect { $0.store == nil })
+    #expect(StorageLocation.hasOptOutMarker(in: locked.directory))
+    withExtendedLifetime(first) {}
+  }
 }

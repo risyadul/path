@@ -26,9 +26,11 @@ extension Engine {
   func openStorage(at date: Date) throws {
     guard let request = deferredSetup else { return }
     let store: EventStore
+    let isMarkedOptedOut: Bool
     do {
-      store = try StorageLocation.openStore(
-        in: environment.storageDirectory(), limits: environment.limits)
+      let directory = try environment.storageDirectory()
+      isMarkedOptedOut = StorageLocation.hasOptOutMarker(in: directory)
+      store = try StorageLocation.openStore(in: directory, limits: environment.limits)
     } catch {
       log.debug("Storage unavailable (\(type(of: error))); setup deferred")
       startLifecycleObserver()
@@ -44,6 +46,12 @@ extension Engine {
     } else {
       state = .fresh(at: date)
       try saveState()
+    }
+    if isMarkedOptedOut, state.isOptedIn {
+      // The opt-out reached the marker but not the database.
+      state.isOptedIn = false
+      try saveState()
+      try store.deleteAllEvents()
     }
 
     builder = EventBuilder(
