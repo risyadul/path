@@ -1,0 +1,207 @@
+package com.risyadul.path.replay.internal.capture
+
+import android.content.Context
+import android.graphics.drawable.ColorDrawable
+import android.text.InputType
+import android.view.SurfaceView
+import android.view.TextureView
+import android.view.View
+import android.view.ViewGroup
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.test.core.app.ApplicationProvider
+import com.risyadul.path.autocapture.pathId
+import com.risyadul.path.autocapture.pathMask
+import com.risyadul.path.replay.R
+import com.risyadul.path.replay.internal.config.MaskingRules
+import com.risyadul.path.replay.pathUnmask
+import org.json.JSONArray
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import com.risyadul.path.autocapture.R as AutocaptureR
+
+@RunWith(RobolectricTestRunner::class)
+class MaskCollectorTest {
+    private val context: Context = ApplicationProvider.getApplicationContext()
+    private val collector = MaskCollector(MaskTags(AutocaptureR.id.path_mask, R.id.path_unmask))
+    private val farDeadline get() = System.nanoTime() + 10_000_000_000L
+
+    private fun text(label: String = "Secret") = TextView(context).apply { text = label }
+
+    private fun image() = ImageView(context).apply { setImageDrawable(ColorDrawable(0xFF00FF00.toInt())) }
+
+    /** A vertical column of children, each 100 px tall, laid out in a 400×1000 px root. */
+    private fun column(vararg children: View): LinearLayout {
+        val root = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        children.forEach { root.addView(it, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ROW)) }
+        layout(root)
+        return root
+    }
+
+    private fun layout(root: View) {
+        root.measure(
+            View.MeasureSpec.makeMeasureSpec(WIDTH, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(HEIGHT, View.MeasureSpec.EXACTLY),
+        )
+        root.layout(0, 0, WIDTH, HEIGHT)
+    }
+
+    private fun collect(
+        root: View,
+        rules: MaskingRules = MaskingRules.EMPTY,
+    ): List<List<Int>> {
+        val rects = MaskRects()
+        assertTrue(collector.collect(root, rules, farDeadline, rects, AutocaptureR.id.path_element_id))
+        return rects.copy().toList().chunked(4)
+    }
+
+    private fun row(index: Int) = listOf(0, index * ROW, WIDTH, (index + 1) * ROW)
+
+    @Test
+    fun `text images and inputs are masked by default`() {
+        val root = column(text(), image(), EditText(context), View(context), text(label = ""))
+        assertEquals(listOf(row(0), row(1), row(2)), collect(root))
+    }
+
+    @Test
+    fun `unmask shows text and images but not inputs`() {
+        val root = column(text(), image(), EditText(context)).apply { pathUnmask() }
+        assertEquals(listOf(row(2)), collect(root))
+    }
+
+    @Test
+    fun `an input is unmasked only by its own decision and never when it is a password`() {
+        val plain = EditText(context).apply { pathUnmask() }
+        val password =
+            EditText(context).apply {
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                pathUnmask()
+            }
+        val passwordText =
+            TextView(context).apply {
+                text = "hunter2"
+                inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+                pathUnmask()
+            }
+        assertEquals(listOf(row(1), row(2)), collect(column(plain, password, passwordText)))
+    }
+
+    @Test
+    fun `a view-specific unmask beats a parent mask`() {
+        val shown = text().apply { pathUnmask() }
+        val group =
+            LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                pathMask()
+                addView(View(context), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ROW))
+                addView(shown, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ROW))
+            }
+        val root = FrameLayout(context)
+        root.addView(group, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 2 * ROW))
+        layout(root)
+        // The plain child inherits the mask; the unmasked text stays visible.
+        assertEquals(listOf(row(0)), collect(root))
+    }
+
+    @Test
+    fun `a mask on the same view beats its unmask`() {
+        val root = column(text().apply { pathUnmask() }.apply { pathMask() })
+        assertEquals(listOf(row(0)), collect(root))
+    }
+
+    @Test
+    fun `string tags mask and unmask`() {
+        val custom = View(context).apply { tag = MaskTags.MASK_TAG }
+        val shown = text().apply { tag = MaskTags.UNMASK_TAG }
+        assertEquals(listOf(row(0)), collect(column(custom, shown)))
+    }
+
+    @Test
+    fun `video surfaces are masked and not walked`() {
+        // WebView is covered by the instrumented test: Robolectric's WebView never lays out.
+        val root = column(SurfaceView(context), TextureView(context))
+        assertEquals(listOf(row(0), row(1)), collect(root))
+    }
+
+    @Test
+    fun `invisible and off-screen views are skipped`() {
+        val hidden = text().apply { visibility = View.INVISIBLE }
+        val root = column(hidden, text())
+        root.getChildAt(1).offsetTopAndBottom(HEIGHT * 2)
+        assertEquals(emptyList<List<Int>>(), collect(root))
+    }
+
+    @Test
+    fun `scrolled parents shift child rectangles`() {
+        val root = column(text(), text())
+        root.scrollTo(0, 50)
+        assertEquals(listOf(listOf(0, 0, WIDTH, 50), listOf(0, 50, WIDTH, 150)), collect(root))
+    }
+
+    @Test
+    fun `rotated views mask their whole transformed bounds once`() {
+        val card =
+            LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                rotation = 45f
+                addView(text(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ROW / 2))
+                addView(text(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ROW / 2))
+            }
+        val rects = collect(column(card))
+        assertEquals(1, rects.size)
+        val rect = rects.single()
+        val left = rect[0]
+        val top = rect[1]
+        val right = rect[2]
+        val bottom = rect[3]
+        // The turned card reaches outside its 100 px row; one block covers it and its children.
+        assertTrue("rotated bounds: $rects", left < 200 && right > 200 && top < 0 && bottom > ROW)
+    }
+
+    @Test
+    fun `remote rules mask and unmask by class path id and selector`() {
+        val pay = text("Pay").apply { pathId("checkout.pay") }
+        val banner = image()
+        val root = column(pay, banner, text("Total"))
+        val rules =
+            MaskingRules.parse(
+                JSONArray(
+                    """[
+                      {"match":{"path_id":"checkout.pay"},"action":"unmask"},
+                      {"match":{"selector":"[root]>ImageView:eq(1)"},"action":"unmask"}
+                    ]""",
+                ),
+            )
+        assertEquals(listOf(row(2)), collect(root, rules))
+    }
+
+    @Test
+    fun `mask-all fallback masks every leaf`() {
+        val shown = View(context).apply { pathUnmask() }
+        val rules = MaskingRules.parse(JSONArray("""[{"match":{"future_key":"x"},"action":"mask"}]"""))
+        assertTrue(rules.isMaskAll)
+        assertEquals(listOf(row(0), row(1)), collect(column(shown, View(context)), rules))
+    }
+
+    @Test
+    fun `the walk aborts at its deadline`() {
+        val root = column(*Array(40) { text() })
+        val rects = MaskRects()
+        val expired = MaskCollector(MaskTags(AutocaptureR.id.path_mask, R.id.path_unmask)) { Long.MAX_VALUE / 2 }
+        assertFalse(expired.collect(root, MaskingRules.EMPTY, 0L, rects))
+        assertTrue(rects.isAborted)
+    }
+
+    private companion object {
+        const val WIDTH = 400
+        const val HEIGHT = 1000
+        const val ROW = 100
+    }
+}

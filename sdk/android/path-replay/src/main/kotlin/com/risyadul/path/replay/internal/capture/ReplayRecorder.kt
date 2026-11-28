@@ -1,0 +1,364 @@
+package com.risyadul.path.replay.internal.capture
+
+import android.app.Activity
+import android.app.Application
+import android.graphics.Bitmap
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.MessageQueue
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.view.PixelCopy
+import android.view.View
+import android.view.ViewTreeObserver
+import android.view.Window
+import android.view.WindowManager
+import androidx.annotation.MainThread
+import androidx.annotation.RequiresApi
+import com.risyadul.path.autocapture.PathWindowObserver
+import com.risyadul.path.internal.KillSwitch
+import com.risyadul.path.internal.MainThreadBudget
+import com.risyadul.path.replay.internal.RecorderHooks
+import com.risyadul.path.replay.internal.ReplayController
+import com.risyadul.path.replay.internal.wire.ReplayRecord
+import com.risyadul.path.replay.internal.wire.TouchPhase
+import java.lang.ref.WeakReference
+import java.util.WeakHashMap
+import kotlin.math.roundToInt
+
+/** Copies a window's pixels into a bitmap asynchronously. */
+internal fun interface PixelCopier {
+    /** Returns false when the request could not be made; [onDone] then never runs. */
+    fun copy(
+        window: Window,
+        bitmap: Bitmap,
+        onDone: (isSuccess: Boolean) -> Unit,
+    ): Boolean
+}
+
+@RequiresApi(Build.VERSION_CODES.O)
+internal class PlatformPixelCopier(
+    private val handler: Handler,
+) : PixelCopier {
+    override fun copy(
+        window: Window,
+        bitmap: Bitmap,
+        onDone: (isSuccess: Boolean) -> Unit,
+    ): Boolean =
+        try {
+            PixelCopy.request(window, bitmap, { result -> onDone(result == PixelCopy.SUCCESS) }, handler)
+            true
+        } catch (_: IllegalArgumentException) {
+            // The window has no surface yet (or any more).
+            false
+        }
+}
+
+/**
+ * Main-thread half of replay. Per root window it registers draw/layout/scroll listeners that only
+ * bump counters in [CaptureGate]. When the replay thread arms a capture it adds one
+ * [MessageQueue.IdleHandler]; on idle it checks the last frame and the shared main-thread budget,
+ * walks the tree once for mask rectangles (≤ [MAX_CAPTURE_NANOS], aborting and skipping past it)
+ * and requests a [PixelCopy] delivered on the replay thread. FLAG_SECURE windows are never copied.
+ * Touches come from autocapture's Window.Callback hook, MOVE coalesced to 10 Hz.
+ */
+@MainThread
+@RequiresApi(Build.VERSION_CODES.O)
+@Suppress("TooManyFunctions", "LongParameterList")
+internal class ReplayRecorder(
+    private val controller: ReplayController,
+    private val collector: MaskCollector,
+    private val copier: PixelCopier,
+    private val frameMonitor: FrameMonitor?,
+    private val pathIdTagKey: Int?,
+    private val budget: MainThreadBudget = MainThreadBudget.shared,
+    private val mainHandler: Handler = Handler(Looper.getMainLooper()),
+    private val wallClock: () -> Long = System::currentTimeMillis,
+    private val nanoTime: () -> Long = System::nanoTime,
+) : Application.ActivityLifecycleCallbacks,
+    PathWindowObserver,
+    RecorderHooks {
+    private val gate = controller.gate
+    private val windows = WeakHashMap<Window, Boolean>()
+    private val decors = WeakHashMap<View, Boolean>()
+    private var resumed: WeakReference<Window>? = null
+    private var started = 0
+    private var isIdleArmed = false
+    private var lastMoveAt = Long.MIN_VALUE
+    private var originX = 0
+    private var originY = 0
+    private val location = IntArray(2)
+    private val rects = MaskRects()
+    private var pooled: Bitmap? = null
+
+    private val drawListener = ViewTreeObserver.OnDrawListener { gate.onDraw() }
+    private val layoutListener = ViewTreeObserver.OnGlobalLayoutListener { gate.onGeometryChanged() }
+    private val scrollListener = ViewTreeObserver.OnScrollChangedListener { gate.onGeometryChanged() }
+
+    private val idleHandler =
+        MessageQueue.IdleHandler {
+            isIdleArmed = false
+            KillSwitch.guard(::captureOnIdle)
+            false
+        }
+
+    // RecorderHooks (called on the replay thread).
+
+    override fun armIdleCapture() {
+        mainHandler.post {
+            KillSwitch.guard {
+                if (!isIdleArmed) {
+                    isIdleArmed = true
+                    Looper.myQueue().addIdleHandler(idleHandler)
+                }
+            }
+        }
+    }
+
+    override fun onActiveChanged(isActive: Boolean) {
+        mainHandler.post {
+            KillSwitch.guard {
+                val monitor = frameMonitor ?: return@guard
+                if (isActive) windows.keys.toList().forEach(monitor::attach) else monitor.detachAll()
+            }
+        }
+    }
+
+    // Window tracking.
+
+    override fun onWindowTracked(window: Window) {
+        track(window)
+    }
+
+    fun track(window: Window) {
+        windows[window] = true
+        val decor = window.peekDecorView() ?: return
+        if (decors.put(decor, true) != null) return
+        val observer = decor.viewTreeObserver
+        observer.addOnDrawListener(drawListener)
+        observer.addOnGlobalLayoutListener(layoutListener)
+        observer.addOnScrollChangedListener(scrollListener)
+        if (controller.isActive) frameMonitor?.attach(window)
+        gate.onGeometryChanged()
+    }
+
+    /** The window to capture: the focused tracked window, else the resumed Activity's. */
+    fun currentWindow(): Window? {
+        for (window in windows.keys) {
+            val decor = window.peekDecorView() ?: continue
+            if (decor.hasWindowFocus() && decor.isShown) return window
+        }
+        return resumed?.get()
+    }
+
+    // Touches.
+
+    override fun onTouch(
+        window: Window,
+        event: MotionEvent,
+    ) {
+        if (!controller.isActive) return
+        val phase =
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> TouchPhase.DOWN
+                MotionEvent.ACTION_MOVE -> TouchPhase.MOVE
+                MotionEvent.ACTION_UP -> TouchPhase.UP
+                MotionEvent.ACTION_CANCEL -> TouchPhase.CANCEL
+                else -> return
+            }
+        if (phase == TouchPhase.MOVE) {
+            if (event.eventTime - lastMoveAt < MOVE_INTERVAL_MILLIS) return
+            lastMoveAt = event.eventTime
+        }
+        val density =
+            window.context.resources.displayMetrics.density
+                .takeIf { it > 0f } ?: 1f
+        controller.offerTouch(
+            ReplayRecord.Touch(
+                atMs = wallClock(),
+                phase = phase,
+                xDp = (event.rawX - originX) / density,
+                yDp = (event.rawY - originY) / density,
+                pointerId = event.getPointerId(0),
+            ),
+        )
+    }
+
+    // Capture.
+
+    private fun captureOnIdle() {
+        if (!controller.isActive || controller.protection.isDisabled) {
+            gate.finish(SystemClock.uptimeMillis())
+            return
+        }
+        val decision = gate.onIdle(frameMonitor?.isLastFrameSlow() == true, budget.isRollingBudgetExceeded())
+        when (decision) {
+            CaptureGate.IdleDecision.CAPTURE -> capture()
+            CaptureGate.IdleDecision.SKIP_SLOW_FRAME -> controller.stats.skippedSlowFrame.incrementAndGet()
+            CaptureGate.IdleDecision.SKIP_BUDGET -> controller.stats.skippedBudget.incrementAndGet()
+            CaptureGate.IdleDecision.SKIP_CLEAN -> Unit
+        }
+    }
+
+    /** Main thread, on idle. Returns after handing the copy to the replay thread (or skipping). */
+    fun capture() {
+        val now = SystemClock.uptimeMillis()
+        val window = currentWindow()
+        val decor = window?.peekDecorView()?.takeIf(::isCapturable)
+        if (window == null || decor == null) {
+            gate.abandon(now)
+            return
+        }
+        val density =
+            decor.resources.displayMetrics.density
+                .takeIf { it > 0f } ?: 1f
+        val viewport = viewportOf(decor, density)
+        decor.getLocationOnScreen(location)
+        originX = location[0]
+        originY = location[1]
+        if (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0) {
+            gate.beginWalk()
+            controller.onSecureWindow(wallClock(), viewport)
+            gate.finish(now)
+            return
+        }
+        walkAndCopy(window, decor, density, viewport, now)
+    }
+
+    private fun isCapturable(decor: View): Boolean = decor.isAttachedToWindow && decor.width > 0 && decor.height > 0
+
+    private fun walkAndCopy(
+        window: Window,
+        decor: View,
+        density: Float,
+        viewport: ReplayRecord.Viewport,
+        now: Long,
+    ) {
+        val snapshot = gate.beginWalk()
+        val atMs = wallClock()
+        val start = nanoTime()
+        var isComplete = false
+        var isRequested = false
+        val report =
+            budget.measure(MAX_CAPTURE_NANOS) {
+                isComplete = collector.collect(decor, controller.rules, start + MAX_CAPTURE_NANOS, rects, pathIdTagKey)
+                if (isComplete && nanoTime() - start < MAX_CAPTURE_NANOS) {
+                    isRequested = requestCopy(window, decor, density, viewport, snapshot, atMs)
+                }
+            }
+        val end = nanoTime()
+        controller.stats.recordMainThreadNanos(if (report.isMeasured) report.elapsedNanos else end - start)
+        frameMonitor?.markCapture(start, end)
+        if (!isComplete || report.isCallBudgetExceeded) {
+            controller.stats.capturesOverBudget.incrementAndGet()
+            controller.protection.onCaptureOverBudget()
+        }
+        if (report.isRollingBudgetExceeded) controller.protection.onRollingBudgetExceeded()
+        if (!isRequested) gate.abandon(now)
+    }
+
+    private fun requestCopy(
+        window: Window,
+        decor: View,
+        density: Float,
+        viewport: ReplayRecord.Viewport,
+        snapshot: CaptureGate.Snapshot,
+        atMs: Long,
+    ): Boolean {
+        val quality = controller.quality
+        val scale = minOf(1f, quality.maxWidthPx.toFloat() / decor.width, 1f / density)
+        val width = (decor.width * scale).roundToInt().coerceAtLeast(1)
+        val height = (decor.height * scale).roundToInt().coerceAtLeast(1)
+        val bitmap = bitmapOf(width, height)
+        val frame = CopiedFrame(atMs, bitmap, rects.copy(), scale, density, quality.webpQuality)
+        return copier.copy(window, bitmap) { isSuccess ->
+            KillSwitch.guard {
+                val finishedAt = SystemClock.uptimeMillis()
+                when {
+                    !isSuccess -> {
+                        controller.stats.captureFailures.incrementAndGet()
+                        gate.abandon(finishedAt)
+                    }
+                    !gate.isFresh(snapshot) -> {
+                        controller.stats.framesStale.incrementAndGet()
+                        gate.finish(finishedAt)
+                    }
+                    else -> {
+                        controller.onCopied(frame, viewport)
+                        gate.finish(finishedAt)
+                    }
+                }
+            }
+        }
+    }
+
+    /** One pooled bitmap: a single capture is in flight at a time, so main and replay never share it. */
+    private fun bitmapOf(
+        width: Int,
+        height: Int,
+    ): Bitmap {
+        val current = pooled
+        val isReusable = current != null && !current.isRecycled
+        if (isReusable && current.width == width && current.height == height) return current
+        current?.recycle()
+        return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { pooled = it }
+    }
+
+    private fun viewportOf(
+        decor: View,
+        density: Float,
+    ): ReplayRecord.Viewport =
+        ReplayRecord.Viewport(
+            atMs = wallClock(),
+            widthDp = decor.width / density,
+            heightDp = decor.height / density,
+            orientation = if (decor.width > decor.height) LANDSCAPE else PORTRAIT,
+        )
+
+    // Activity lifecycle.
+
+    override fun onActivityCreated(
+        activity: Activity,
+        savedInstanceState: Bundle?,
+    ) = Unit
+
+    override fun onActivityStarted(activity: Activity) {
+        KillSwitch.guard {
+            if (started++ == 0) controller.onForeground(true)
+        }
+    }
+
+    override fun onActivityResumed(activity: Activity) {
+        KillSwitch.guard {
+            val window = activity.window ?: return@guard
+            resumed = WeakReference(window)
+            track(window)
+        }
+    }
+
+    override fun onActivityPaused(activity: Activity) = Unit
+
+    override fun onActivityStopped(activity: Activity) {
+        KillSwitch.guard {
+            started = (started - 1).coerceAtLeast(0)
+            if (started == 0) controller.onForeground(false)
+        }
+    }
+
+    override fun onActivitySaveInstanceState(
+        activity: Activity,
+        outState: Bundle,
+    ) = Unit
+
+    override fun onActivityDestroyed(activity: Activity) = Unit
+
+    companion object {
+        /** docs/PLAN.md §3.2: ≤ 4 ms main-thread time per capture. */
+        const val MAX_CAPTURE_NANOS = 4_000_000L
+        private const val MOVE_INTERVAL_MILLIS = 100L
+        private const val PORTRAIT = 0
+        private const val LANDSCAPE = 1
+    }
+}

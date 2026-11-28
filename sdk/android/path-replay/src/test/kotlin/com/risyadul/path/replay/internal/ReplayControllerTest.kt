@@ -1,0 +1,346 @@
+package com.risyadul.path.replay.internal
+
+import android.app.Activity
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
+import android.view.Window
+import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.TextView
+import com.risyadul.path.internal.MainThreadBudget
+import com.risyadul.path.internal.capture.ReplayBridge
+import com.risyadul.path.replay.R
+import com.risyadul.path.replay.internal.capture.FrameProcessor
+import com.risyadul.path.replay.internal.capture.MaskCollector
+import com.risyadul.path.replay.internal.capture.MaskTags
+import com.risyadul.path.replay.internal.capture.PixelCopier
+import com.risyadul.path.replay.internal.capture.ReplayRecorder
+import com.risyadul.path.replay.internal.net.ReplayResponse
+import com.risyadul.path.replay.internal.net.ReplayTarget
+import com.risyadul.path.replay.internal.wire.ImageFormat
+import com.risyadul.path.replay.internal.wire.ProtoMessage
+import com.risyadul.path.replay.internal.wire.ProtoReader
+import com.risyadul.path.replay.internal.wire.ReplayContextInfo
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.GraphicsMode
+import java.io.File
+import java.util.zip.GZIPInputStream
+import com.risyadul.path.autocapture.R as AutocaptureR
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class ReplayControllerTest {
+    @get:Rule
+    val folder = TemporaryFolder()
+
+    private class FakeHost : ReplayHost {
+        override var isRecording = true
+        override var isKilled = false
+        override var networkType = "wifi"
+        override val target: ReplayTarget? = null
+        override val context = ReplayContextInfo("1.0", "1", "Android", "14", "Robo", "path-android", "0.1.0")
+    }
+
+    private class FakeUploads : UploadRunner {
+        val tasks = ArrayList<() -> Unit>()
+
+        override fun execute(task: () -> Unit) {
+            tasks.add(task)
+        }
+
+        override fun schedule(
+            delayMillis: Long,
+            task: () -> Unit,
+        ) {
+            tasks.add(task)
+        }
+    }
+
+    private val host = FakeHost()
+    private val dir: File by lazy { folder.newFolder("path-replay") }
+    private var uptime = 100_000L
+
+    private fun controller() =
+        ReplayController(
+            directory = dir,
+            host = host,
+            handler = Handler(Looper.getMainLooper()),
+            uploads = FakeUploads(),
+            transport = { _, _, _ -> ReplayResponse(500, null) },
+            uptime = { uptime },
+        )
+
+    private fun idle() = shadowOf(Looper.getMainLooper()).idle()
+
+    private fun event(
+        type: String = "track",
+        session: String = "s-1",
+        name: String = "Opened",
+        at: Long = 1_000L,
+    ) = ReplayBridge.RecordedEvent(at, "e-$at", name, type, session, "anon", null, "Home", 1)
+
+    private fun chunks(controller: ReplayController): List<ProtoMessage> {
+        val result = ArrayList<ProtoMessage>()
+        while (true) {
+            val next = controller.queue.oldest() ?: break
+            result.add(ProtoReader.parse(GZIPInputStream(next.read().inputStream()).readBytes()))
+            controller.queue.remove(next)
+        }
+        return result
+    }
+
+    private fun active(): ReplayController {
+        val controller = controller()
+        controller.start(CONFIG)
+        controller.setConsent(true)
+        controller.onForeground(true)
+        controller.bridgeListener.onEvent(event())
+        idle()
+        assertTrue(controller.isActive)
+        return controller
+    }
+
+    @Test
+    fun `replay stays off without replay consent and consent is persisted`() {
+        val controller = controller()
+        controller.start(CONFIG)
+        controller.onForeground(true)
+        controller.bridgeListener.onEvent(event())
+        idle()
+        assertFalse(controller.isActive)
+
+        controller.setConsent(true)
+        idle()
+        assertTrue(controller.isActive)
+
+        val restarted = controller()
+        restarted.start(CONFIG)
+        idle()
+        assertTrue(restarted.isOptedIn)
+    }
+
+    @Test
+    fun `consent given before start is applied`() {
+        val controller = controller()
+        controller.setConsent(true)
+        controller.start(CONFIG)
+        idle()
+        assertTrue(controller.isOptedIn)
+    }
+
+    @Test
+    fun `analytics opt-out, kill switch, network and remote config stop replay`() {
+        val controller = active()
+        host.networkType = "cellular"
+        controller.onForeground(true)
+        idle()
+        assertFalse(controller.isActive)
+
+        host.networkType = "wifi"
+        controller.bridgeListener.onConfig(CONFIG.replace("\"enabled\":true", "\"enabled\":false"))
+        idle()
+        assertFalse(controller.isActive)
+
+        controller.bridgeListener.onConfig(CONFIG)
+        idle()
+        assertTrue(controller.isActive)
+        host.isKilled = true
+        controller.onForeground(true)
+        idle()
+        assertFalse(controller.isActive)
+
+        host.isKilled = false
+        host.isRecording = false
+        controller.onForeground(true)
+        idle()
+        assertFalse(controller.isActive)
+    }
+
+    @Test
+    fun `unsampled sessions record nothing`() {
+        val controller = controller()
+        controller.start(CONFIG.replace("\"sample_rate\":1", "\"sample_rate\":0"))
+        controller.setConsent(true)
+        controller.onForeground(true)
+        controller.bridgeListener.onEvent(event())
+        idle()
+        assertFalse(controller.isActive)
+    }
+
+    @Test
+    fun `events become screen and event markers and opt-out deletes them`() {
+        val controller = active()
+        controller.bridgeListener.onEvent(event(type = "screen", name = "Checkout", at = 2_000L))
+        controller.onForeground(false)
+        idle()
+        val chunk = chunks(controller).single()
+        assertEquals("s-1", chunk.string(2))
+        val kinds = chunk.messages(9).map { record -> (2..6).first(record::has) }
+        assertEquals(listOf(5, 4, 5), kinds)
+        assertEquals("Home", chunk.messages(9)[1].message(4)?.string(1))
+
+        controller.onForeground(true)
+        controller.bridgeListener.onEvent(event(at = 3_000L))
+        controller.onForeground(false)
+        idle()
+        assertEquals(1, controller.queue.size())
+        controller.setConsent(false)
+        idle()
+        assertEquals(0, controller.queue.size())
+        assertFalse(controller.isActive)
+    }
+
+    @Test
+    fun `a new session restarts chunk indexes and re-enables a self-disabled replay`() {
+        val controller = active()
+        repeat(3) { controller.protection.onCaptureOverBudget() }
+        idle()
+        assertFalse(controller.isActive)
+        assertEquals("capture_budget", controller.stats.disabledReason)
+
+        controller.bridgeListener.onEvent(event(session = "s-2", at = 5_000L))
+        idle()
+        assertTrue(controller.isActive)
+        controller.onForeground(false)
+        idle()
+        val chunk = chunks(controller).last()
+        assertEquals("s-2", chunk.string(2))
+        assertEquals(0L, chunk.varint(5))
+    }
+
+    @Test
+    fun `masking rule fallbacks are counted when config is applied`() {
+        val controller = controller()
+        val unknownRule = "\"masking_rules\":[{\"match\":{\"x\":\"y\"},\"action\":\"mask\"}]"
+        controller.start(CONFIG.replace("\"masking_rules\":[]", unknownRule))
+        idle()
+        assertEquals(1L, controller.stats.maskingRuleFallback.get())
+        assertTrue(controller.rules.isMaskAll)
+    }
+
+    private class RecordingCopier(
+        private val fill: Int,
+    ) : PixelCopier {
+        var calls = 0
+        var last: Bitmap? = null
+
+        override fun copy(
+            window: Window,
+            bitmap: Bitmap,
+            onDone: (isSuccess: Boolean) -> Unit,
+        ): Boolean {
+            calls++
+            last = bitmap
+            bitmap.eraseColor(fill)
+            onDone(true)
+            return true
+        }
+    }
+
+    private fun recorder(
+        controller: ReplayController,
+        copier: PixelCopier,
+    ) = ReplayRecorder(
+        controller = controller,
+        collector = MaskCollector(MaskTags(AutocaptureR.id.path_mask, R.id.path_unmask)),
+        copier = copier,
+        frameMonitor = null,
+        pathIdTagKey = AutocaptureR.id.path_element_id,
+        budget = MainThreadBudget(maxWindowPercent = 100.0),
+    )
+
+    private fun activityWithText(): Activity {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val label = TextView(activity).apply { text = "Saldo Rp 1.250.000" }
+        val root = FrameLayout(activity)
+        root.addView(label, FrameLayout.LayoutParams(300, 100, Gravity.TOP or Gravity.START))
+        activity.setContentView(root)
+        idle()
+        return activity
+    }
+
+    @Test
+    fun `an idle capture copies the window and masks text before encoding`() {
+        val controller = active()
+        val activity = activityWithText()
+        val copier = RecordingCopier(Color.WHITE)
+        val recorder = recorder(controller, copier)
+        recorder.onActivityResumed(activity)
+        recorder.capture()
+        idle()
+        assertEquals(1, copier.calls)
+        assertEquals(1L, controller.stats.framesCaptured.get())
+        val bitmap = checkNotNull(copier.last)
+        val content = activity.findViewById<FrameLayout>(android.R.id.content)
+        val label = (content.getChildAt(0) as FrameLayout).getChildAt(0)
+        val location = IntArray(2).also(label::getLocationInWindow)
+        val scale = bitmap.width.toFloat() / activity.window.decorView.width
+        val x = ((location[0] + label.width / 2) * scale).toInt()
+        val y = ((location[1] + label.height / 2) * scale).toInt()
+        assertEquals(FrameProcessor.MASK_COLOR, bitmap.getPixel(x, y))
+        assertEquals(Color.WHITE, bitmap.getPixel(bitmap.width - 1, bitmap.height - 1))
+
+        controller.onForeground(false)
+        idle()
+        val records = chunks(controller).single().messages(9)
+        val frame = checkNotNull(records.mapNotNull { it.message(2) }.single())
+        assertEquals(ImageFormat.WEBP.toLong(), frame.varint(2))
+        val firstFrame = records.indexOfFirst { it.has(2) }
+        assertTrue("viewport precedes the frame", records.indexOfFirst { it.has(6) } in 0 until firstFrame)
+        assertTrue(bitmap.width <= 360)
+    }
+
+    @Test
+    fun `secure windows are never copied and leave a placeholder`() {
+        val controller = active()
+        val activity = activityWithText()
+        activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        val copier = RecordingCopier(Color.WHITE)
+        val recorder = recorder(controller, copier)
+        recorder.onActivityResumed(activity)
+        recorder.capture()
+        recorder.capture()
+        idle()
+        assertEquals(0, copier.calls)
+        controller.onForeground(false)
+        idle()
+        val frames = chunks(controller).single().messages(9).mapNotNull { it.message(2) }
+        assertEquals(1, frames.size)
+        assertEquals(null, frames.single().bytes(1))
+        assertEquals(1L, controller.stats.securePlaceholders.get())
+    }
+
+    @Test
+    fun `nothing is captured while replay is inactive`() {
+        val controller = controller()
+        controller.start(CONFIG)
+        controller.onForeground(true)
+        idle()
+        val copier = RecordingCopier(Color.WHITE)
+        val recorder = recorder(controller, copier)
+        val activity = activityWithText()
+        recorder.onActivityResumed(activity)
+        controller.gate.onDraw()
+        recorder.armIdleCapture()
+        idle()
+        assertEquals(0, copier.calls)
+    }
+
+    private companion object {
+        const val CONFIG =
+            """{"kill_switch":false,"blocked_app_versions":[],"replay":{"enabled":true,"sample_rate":1,"max_fps":1,""" +
+                """"quality_wifi":"medium","quality_cellular":"low","cellular_allowed":false},"masking_rules":[]}"""
+    }
+}

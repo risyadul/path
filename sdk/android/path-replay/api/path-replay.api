@@ -1,0 +1,18 @@
+public final class com/risyadul/path/replay/PathReplay {
+	public static final field INSTANCE Lcom/risyadul/path/replay/PathReplay;
+	public static final fun install (Landroid/app/Application;)V
+	public static final fun optIn ()V
+	public static final fun optOut ()V
+}
+
+public final class com/risyadul/path/replay/PathReplayConsent {
+	public static final fun optInReplay (Lcom/risyadul/path/Path;)V
+	public static final fun optOutReplay (Lcom/risyadul/path/Path;)V
+}
+
+public final class com/risyadul/path/replay/PathReplayViews {
+	public static final fun pathUnmask (Landroid/view/View;)V
+	public static final fun pathUnmask (Landroid/view/View;Z)V
+	public static synthetic fun pathUnmask$default (Landroid/view/View;ZILjava/lang/Object;)V
+}
+
