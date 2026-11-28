@@ -43,4 +43,17 @@ struct IdentityTests {
     #expect(harness.engine.inspect { $0.state } == before)
     #expect(harness.pendingCount() == 0)
   }
+
+  @Test func identifyingTheSameUserWithoutTraitsRecordsNothing() throws {
+    let harness = EngineHarness()
+    harness.setUp()
+    harness.engine.submit(.identify("user-1", traits: [:]))
+    harness.engine.submit(.identify("user-1", traits: [:]))
+    harness.engine.submit(.identify("user-1", traits: ["": "dropped"]))
+    harness.engine.submit(.identify("user-1", traits: ["plan": "pro"]))
+
+    let events = try harness.pendingEvents()
+    #expect(events.map { $0["type"] as? String } == ["identify", "identify"])
+    #expect(events[1]["properties"] as? [String: String] == ["plan": "pro"])
+  }
 }
