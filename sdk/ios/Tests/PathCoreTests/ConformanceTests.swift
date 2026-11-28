@@ -82,9 +82,9 @@ struct ConformanceTests {
     harness.engine.submit(.screen("Home", properties: [:]))
     harness.engine.submit(.screen(long, properties: ["from": "home"]))
     harness.engine.submit(.identify(long, traits: ["email_domain": "example.com"]))
-    harness.engine.submit(.alias("user-2"))
+    harness.engine.submit(.alias("user-2", previousID: nil))
     harness.engine.submit(.reset)
-    harness.engine.submit(.alias("user-3"))
+    harness.engine.submit(.alias("user-3", previousID: nil))
     harness.engine.submit(.track("Emoji 😀", properties: ["😀": "😀"]))
     harness.enqueue(.accepted(8))
 

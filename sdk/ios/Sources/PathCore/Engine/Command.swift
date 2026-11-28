@@ -12,7 +12,7 @@ package enum Command: Sendable {
   case autocapture(properties: [String: String], element: @Sendable () -> WireElement?)
   case networkError(WireNetwork, properties: [String: String])
   case identify(String, traits: [String: String])
-  case alias(String)
+  case alias(String, previousID: String?)
   case reset
   case register([String: String])
   case unregister(String)

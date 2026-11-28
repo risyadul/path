@@ -165,9 +165,11 @@ package final class Engine: @unchecked Sendable {
     case .identify(let userID, let traits):
       let event = builder.identify(userID, traits: traits, at: date, state: &state)
       try recordIdentityChange(event, at: date)
-    case .alias(let userID):
-      let event = builder.alias(userID, at: date, state: &state)
-      try recordIdentityChange(event, at: date)
+    case .alias(let userID, let previousID):
+      // Only links identities, so there is nothing to keep while opted out.
+      guard isCapturing else { return }
+      try enqueue(
+        builder.alias(userID, previousID: previousID, at: date, state: &state), at: date)
     case .reset:
       state.reset(at: date)
       try saveState()

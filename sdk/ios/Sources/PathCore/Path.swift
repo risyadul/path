@@ -5,7 +5,7 @@ import Foundation
 /// Every call returns immediately: it records the time and a copy of its arguments and hands
 /// them to a background queue. Users start opted out: until `optIn()`, no event is queued or
 /// sent and no network request is made. Identity and super properties set meanwhile (`identify`,
-/// `alias`, `register`, `reset`) are still saved on the device for events after opt-in.
+/// `register`, `reset`) are still saved on the device for events after opt-in.
 ///
 /// If your file also imports SwiftUI, refer to this type as `PathCore.Path`.
 public enum Path {
@@ -42,9 +42,11 @@ public enum Path {
     Engine.shared.submit(.identify(userID, traits: traits))
   }
 
-  /// Links the current identity to `userID`, adopts it, and records an `$alias` event.
-  public static func alias(_ userID: String) {
-    Engine.shared.submit(.alias(userID))
+  /// Records an `$alias` event linking `previousId` to `userID`. `previousId` defaults to the
+  /// current user ID, or the anonymous ID before `identify`. The current identity is unchanged:
+  /// call `identify` to adopt `userID`.
+  public static func alias(_ userID: String, previousId: String? = nil) {
+    Engine.shared.submit(.alias(userID, previousID: previousId))
   }
 
   /// Forgets the user: new anonymous and device IDs, no user ID, no super properties, new

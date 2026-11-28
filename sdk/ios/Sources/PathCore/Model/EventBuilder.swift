@@ -55,14 +55,18 @@ package struct EventBuilder {
     return build(.identify, name: Self.identifyEventName, properties: traits, at: date, &state)
   }
 
-  /// Links the current identity (user ID, else anonymous ID) to `userID` and adopts it.
-  package func alias(_ userID: String, at date: Date, state: inout PathState) -> WireEvent? {
+  /// Links `previousID` (by default the user ID, else the anonymous ID) to `userID`. The
+  /// identity is unchanged; the event alone carries `userID`. Returns nil for an empty or
+  /// self-referencing link.
+  package func alias(
+    _ userID: String, previousID: String?, at date: Date, state: inout PathState
+  ) -> WireEvent? {
     let userID = Truncation.string(userID)
-    let previousID = Truncation.string(state.userID ?? state.anonymousID)
+    let previousID = Truncation.string(previousID ?? state.userID ?? state.anonymousID)
     guard !userID.isEmpty, !previousID.isEmpty, userID != previousID else { return nil }
-    state.userID = userID
     return build(
-      .alias, name: Self.aliasEventName, properties: [:], previousID: previousID, at: date, &state)
+      .alias, name: Self.aliasEventName, properties: [:], alias: (userID, previousID), at: date,
+      &state)
   }
 
   func merged(_ properties: [String: String], _ state: PathState) -> [String: String] {
@@ -82,7 +86,7 @@ package struct EventBuilder {
     _ kind: WireEvent.Kind,
     name: String,
     properties: [String: String],
-    previousID: String? = nil,
+    alias: (userID: String, previousID: String)? = nil,
     at date: Date,
     _ state: inout PathState
   ) -> WireEvent {
@@ -95,8 +99,8 @@ package struct EventBuilder {
       type: kind,
       timestamp: Timestamp.string(from: date, timeZone: timeZone),
       anonymousID: state.anonymousID,
-      userID: state.userID,
-      previousID: previousID,
+      userID: alias?.userID ?? state.userID,
+      previousID: alias?.previousID,
       sessionID: state.session.id ?? UUIDv7.string(at: date),
       properties: properties,
       screen: WireEvent.Screen(

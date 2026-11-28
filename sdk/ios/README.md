@@ -22,7 +22,7 @@ Path.track("Order Created", properties: ["shipment_type": "regular"])
 Path.identify("user-123", traits: ["plan": "pro"])
 ```
 
-The API also has `alias(_:)`, `reset()`, `register(_:)`, `unregister(_:)`, `optOut()`, and `flush()`. Set `PathOptions(debugLogging: true)` to log SDK activity to the unified log under the `com.risyadul.path` subsystem; logs never include property values, user IDs, or keys. In a file that also imports SwiftUI, write `PathCore.Path`, because SwiftUI has its own `Path` type.
+`alias(_:previousId:)` records an `$alias` event linking `previousId` (by default the current user ID, or the anonymous ID before `identify`) to a new user ID without adopting it; call `identify` to switch users. The API also has `reset()`, `register(_:)`, `unregister(_:)`, `optOut()`, and `flush()`. Set `PathOptions(debugLogging: true)` to log SDK activity to the unified log under the `com.risyadul.path` subsystem; logs never include property values, user IDs, or keys. In a file that also imports SwiftUI, write `PathCore.Path`, because SwiftUI has its own `Path` type.
 
 ## How PathCore works
 

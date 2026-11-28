@@ -48,9 +48,9 @@ struct EngineBehaviorTests {
     let harness = EngineHarness()
     harness.setUp()
     let anonymousID = harness.engine.inspect { $0.state.anonymousID }
-    harness.engine.submit(.alias("first"))
+    harness.engine.submit(.alias("first", previousID: nil))
     harness.engine.submit(.identify("user-1", traits: ["plan": "pro"]))
-    harness.engine.submit(.alias("user-2"))
+    harness.engine.submit(.alias("user-2", previousID: nil))
     harness.engine.submit(.identify("", traits: [:]))
     harness.engine.submit(.reset)
     harness.engine.submit(.track("After Reset", properties: [:]))
