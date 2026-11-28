@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- View tag keys set through View.pathId() and View.pathMask(). -->
+    <item name="path_element_id" type="id" />
+    <item name="path_mask" type="id" />
+</resources>
