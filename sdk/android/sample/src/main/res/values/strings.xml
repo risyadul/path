@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Path SDK Sample</string>
+    <string name="sample_row">Sample row %1$d</string>
+    <item name="sample_list" type="id" />
+</resources>
