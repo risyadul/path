@@ -81,6 +81,17 @@ set `sdk.dir` in an ignored `local.properties` file. Run from `sdk/android`.
 ./gradlew lint ktlintCheck detekt apiCheck checkComposeLeak
 ```
 
+To try `path-core` in another app on this machine, publish it to the local Maven repository
+(`~/.m2`, no remote repository is configured) and depend on `com.risyadul.path:path-core:0.1.0-SNAPSHOT`
+from `mavenLocal()`:
+
+```sh
+./gradlew :path-core:publishToMavenLocal
+```
+
+`path-core` emits Kotlin 2.1 metadata and depends on the Kotlin 2.1 stdlib, so apps that build with
+Kotlin 2.0 or newer can use it.
+
 `path-core` unit tests run on the JVM with Robolectric (Android SDK 34). The conformance tests
 validate the events and batches the SDK produces against `spec/schema/v1/conformance/*.json`,
 read from `../../spec`, with a test-only JSON Schema validator. Upload tests run the real
