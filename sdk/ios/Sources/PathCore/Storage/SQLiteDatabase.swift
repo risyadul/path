@@ -122,14 +122,28 @@ package final class SQLiteDatabase {
     package func step() throws -> Bool {
       let code = sqlite3_step(statement)
       switch code {
-      case SQLITE_ROW: return true
-      case SQLITE_DONE: return false
-      default: throw SQLiteError(code: code, operation: "step")
+      case SQLITE_ROW:
+        return true
+      case SQLITE_DONE:
+        reset()
+        return false
+      default:
+        reset()
+        throw SQLiteError(code: code, operation: "step")
       }
     }
 
     package func run() throws {
       while try step() {}
+    }
+
+    /// Whether the statement is mid-iteration and so holds a read transaction open.
+    package var isBusy: Bool { sqlite3_stmt_busy(statement) != 0 }
+
+    /// Ends the current iteration, releasing its read transaction. `step()` does this itself
+    /// when the statement finishes or fails; call it after reading only some rows.
+    package func reset() {
+      sqlite3_reset(statement)
     }
 
     package func int64(at column: Int32) -> Int64 {

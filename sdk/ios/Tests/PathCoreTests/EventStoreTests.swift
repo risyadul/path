@@ -137,6 +137,57 @@ struct EventStoreTests {
     #expect(!SQLiteError(code: 13, operation: "step").isCorruption)
   }
 
+  @Test func configuresTheConnectionToScrubDeletedRowsAndBoundTheJournal() throws {
+    let store = try makeStore()
+    func pragma(_ name: String) throws -> Int64 {
+      let statement = try store.database.prepare("PRAGMA \(name)")
+      #expect(try statement.step())
+      return statement.int64(at: 0)
+    }
+    #expect(try pragma("secure_delete") == 1)
+    #expect(try pragma("journal_size_limit") == 1_048_576)
+  }
+
+  @Test func deletingAllEventsLeavesNoPayloadBytesOnDisk() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "path-scrub-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = try StorageLocation.openStore(in: directory, limits: QueueLimits())
+    let secret = Data("secret-\(UUID().uuidString)".utf8)
+    for _ in 0..<20 {
+      try store.append(secret + Data(repeating: 0x20, count: 2000), createdAt: start)
+    }
+    let file = directory.appendingPathComponent(StorageLocation.databaseName)
+    func onDisk() throws -> Bool {
+      try ["", "-wal"].contains { suffix in
+        let url = URL(fileURLWithPath: file.path + suffix)
+        guard FileManager.default.fileExists(atPath: url.path) else { return false }
+        return try Data(contentsOf: url).range(of: secret) != nil
+      }
+    }
+    #expect(try onDisk())
+
+    try store.deleteAllEvents()
+    #expect(try !onDisk())
+    let wal = try FileManager.default.attributesOfItem(atPath: file.path + "-wal")
+    #expect((wal[.size] as? Int) == 0)
+  }
+
+  @Test func resetsAStatementAfterPartialUse() throws {
+    let store = try makeStore()
+    for index in 0..<3 {
+      try store.append(payload(index), createdAt: start)
+    }
+    let statement = try store.database.prepare("SELECT id FROM events ORDER BY id")
+    #expect(try statement.step())
+    #expect(statement.isBusy)
+    statement.reset()
+    #expect(!statement.isBusy)
+    #expect(try statement.step() && statement.int64(at: 0) == 1)
+    try statement.run()
+    #expect(!statement.isBusy)
+  }
+
   @Test func storesKeyValues() throws {
     let store = try makeStore()
     #expect(try store.value(forKey: "k") == nil)

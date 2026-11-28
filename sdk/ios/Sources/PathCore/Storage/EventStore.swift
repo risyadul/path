@@ -18,7 +18,7 @@ package struct PendingBatch: Equatable, Sendable {
 
 /// The disk queue of encoded events plus a small key-value table for SDK state.
 package final class EventStore {
-  private let database: SQLiteDatabase
+  let database: SQLiteDatabase
   private let limits: QueueLimits
   package private(set) var count = 0
   package private(set) var bytes = 0
@@ -30,6 +30,8 @@ package final class EventStore {
       """
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = NORMAL;
+      PRAGMA secure_delete = ON;
+      PRAGMA journal_size_limit = 1048576;
       CREATE TABLE IF NOT EXISTS events (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         created_at REAL NOT NULL,
@@ -67,6 +69,7 @@ package final class EventStore {
   package func enforceCaps() throws -> Int {
     guard count > limits.maxEvents || bytes > limits.maxBytes else { return 0 }
     let rows = try database.prepare("SELECT id, size FROM events ORDER BY id")
+    defer { rows.reset() }
     var remainingCount = count
     var remainingBytes = bytes
     var cutoff: Int64?
@@ -98,7 +101,9 @@ package final class EventStore {
   {
     let existing = try database.prepare(
       "SELECT batch_id FROM events WHERE batch_id IS NOT NULL ORDER BY id LIMIT 1")
-    if try existing.step(), let batchID = existing.text(at: 0) {
+    let pendingID = try existing.step() ? existing.text(at: 0) : nil
+    existing.reset()
+    if let batchID = pendingID {
       let rows = try database.prepare(
         "SELECT id, payload FROM events WHERE batch_id = ? ORDER BY id"
       ).bind(.text(batchID))
@@ -142,10 +147,13 @@ package final class EventStore {
     }
   }
 
+  /// Deletes every event. With `secure_delete` the freed pages are zeroed, and the checkpoint
+  /// truncates the WAL, so no payload bytes stay on disk after an opt-out.
   package func deleteAllEvents() throws {
     try database.execute("DELETE FROM events")
     count = 0
     bytes = 0
+    try database.execute("PRAGMA wal_checkpoint(TRUNCATE)")
   }
 
   package func allPayloads() throws -> [Data] {
@@ -157,6 +165,7 @@ package final class EventStore {
 
   package func value(forKey key: String) throws -> Data? {
     let statement = try database.prepare("SELECT value FROM kv WHERE key = ?").bind(.text(key))
+    defer { statement.reset() }
     return try statement.step() ? statement.data(at: 0) : nil
   }
 
@@ -171,6 +180,7 @@ package final class EventStore {
   private func collect(_ rows: SQLiteDatabase.Statement, maxEvents: Int, maxBytes: Int) throws
     -> (rowIDs: [Int64], payloads: [Data])
   {
+    defer { rows.reset() }
     var rowIDs: [Int64] = []
     var payloads: [Data] = []
     var total = 0
@@ -187,6 +197,7 @@ package final class EventStore {
 
   private func refreshTotals() throws {
     let statement = try database.prepare("SELECT COUNT(*), COALESCE(SUM(size), 0) FROM events")
+    defer { statement.reset() }
     guard try statement.step() else { return }
     count = Int(statement.int64(at: 0))
     bytes = Int(statement.int64(at: 1))
