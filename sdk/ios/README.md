@@ -5,10 +5,10 @@ Path is a Swift package for iOS 15 and later. It uses Swift 6 language mode, whi
 | Product | Planned responsibility |
 | --- | --- |
 | `PathCore` | Event queue, delivery, sessions, and identity |
-| `PathAutocapture` | Screen and interaction capture |
+| `PathAutocapture` | Taps, screens, and failed HTTP requests |
 | `PathReplay` | Session replay |
 
-`PathAutocapture` and `PathReplay` depend on `PathCore`. All three targets build with their corresponding test targets. `PathCore` exposes the public API below; the other two products have no public API yet.
+`PathAutocapture` and `PathReplay` depend on `PathCore`. All three targets build with their corresponding test targets. `PathReplay` has no public API yet.
 
 ## Usage
 
@@ -37,7 +37,42 @@ The API also has `alias(_:)`, `reset()`, `register(_:)`, `unregister(_:)`, `optO
 
 ## Tests
 
-`PathCoreTests` read the shared contract in `spec/`. A small test-only JSON Schema validator supports exactly the keywords those schemas use. It is checked against every fixture before it validates the batches and events the SDK produces against `spec/schema/v1/conformance/`. Delivery tests stub the network with `URLProtocol`.
+`PathCoreTests` and `PathAutocaptureTests` read the shared contract in `spec/`. A small test-only JSON Schema validator in the `PathTestSupport` target (not part of any product) supports exactly the keywords those schemas use. It is checked against every fixture before it validates the batches and events the SDK produces against `spec/schema/v1/conformance/`. Delivery tests stub the network with `URLProtocol`.
+
+The UIKit capture code compiles only for iOS. `swift test` runs the platform-independent autocapture tests on macOS; `scripts/test-ios-simulator.sh` builds the package for the simulator and runs `PathAutocaptureTests` there with `simctl spawn … xctest`, because Swift packages have no host app for `xcodebuild test`. Set `PATH_IOS_SIMULATOR` to a device UDID to choose the simulator.
+
+## Autocapture
+
+```swift
+import PathAutocapture
+import PathCore
+
+Path.setup(writeKey: "<write key>", endpoint: URL(string: "https://path.example.com")!)
+PathAutocapture.install()  // main thread, once; later calls do nothing
+```
+
+Captured events follow the same consent, queue, and kill switch as every other event, and carry the current screen context and super properties.
+
+- **Taps.** `install` hooks `UIApplication.sendEvent(_:)`, always calling UIKit's implementation first. A single-finger touch that ends within 0.5 s and 10 pt of where it began is a tap; scrolls (cancelled touches), drags, long presses, and multi-touch are ignored. The tap is attributed to the nearest interactive view from the touched view upward: an enabled `UIControl`, a table or collection view cell, a view with an enabled `UITapGestureRecognizer`, or an accessibility element with the button trait. It becomes an `$autocapture` event (`type: autocapture`, `interaction: tap`) with an `element`:
+  - `selector`: `[root]>Class:eq(i)#accessibilityIdentifier>…` from the window down to the target, where `i` is the index among siblings. Over 255 characters, the outermost segments are dropped and the selector starts with `…`.
+  - `nodes`: the target, then its ancestors, at most 30: class name, `res_id` (accessibility identifier), `a11y_label` (≤ 64), and `text` (≤ 64) for the first four nodes only, from `UILabel` text or `UIButton` titles.
+  - `path_id`: the nearest `view.pathId` from the target upward. `x_dp`/`y_dp` are relative to the target and `bounds` is its frame in window coordinates, all in points.
+- **Privacy.** Text is never read from text inputs (any `UITextInput`, including secure fields) or from a view with `view.pathMasked = true` or anything inside it; their accessibility labels are dropped too. Cells never report an accessibility label because UIKit builds it from their subviews. Path only walks up the `superview` chain and never into subviews.
+- **Frustration signals** are string properties, because event properties are strings: `$rage_tap: "true"` and `$rage_tap_count` on the third and later taps within 1 s and 30 pt of each other, and `$dead_tap: "true"` when no interactive view received the tap (never inside SwiftUI hosting views, which handle taps internally).
+- **Screens.** `install` hooks `UIViewController.viewDidAppear(_:)` (UIKit first) and records `screen` events. It skips navigation, tab bar, page, and split view controllers, controllers defined by the OS (alerts, system pickers, `UIHostingController`), children embedded in other containers, and a controller that reappears with no other screen in between. The name is the class name without module or generic arguments, unless the controller adopts `PathScreenNameProviding` (`pathScreenName`; nil hides it, a name overrides every skip rule).
+- **SwiftUI.** `.pathScreen("Home")` records a screen on appear. `.pathId("pay")` sets the accessibility identifier and `.pathMask(id:)` adds the `path-mask` marker to it; Path sees them where SwiftUI backs the view with a UIKit view.
+- **Failed requests.** Opt in per session or task; Path never swizzles `URLSession` or registers a `URLProtocol`:
+
+  ```swift
+  let session = URLSession(configuration: .default,
+                           delegate: PathURLSessionMetrics(forwardingTo: myDelegate),
+                           delegateQueue: nil)
+  let (data, _) = try await URLSession.shared.data(for: request,
+                                                   delegate: PathURLSessionMetrics.shared)
+  ```
+
+  Responses with status 400–599 become `$network_error` events (`type: network_error`) with the method, the path without query or fragment (segments that look like IDs, UUIDs, emails, or tokens become `:id`), the status, the duration from the task metrics, and a `$host` property. Transport errors have no status and are not recorded. Every delegate callback is forwarded to the wrapped delegate.
+- **Cost.** Taps and screens are measured with the shared main-thread budget (0.5 ms per call, 2% of the trailing second for the whole SDK). The main thread only walks the `superview` chain into an immutable snapshot; selector building, truncation, and JSON encoding run on the SDK queue. When the rolling budget is used up, taps are skipped rather than captured partially. A 35-level chain measured a p95 of about 0.08 ms per tap in a Debug build on the iOS Simulator (Apple M4 Pro). Any internal error trips the process-wide kill switch.
 
 ## Main-thread budget
 
@@ -53,4 +88,4 @@ Use macOS with a full Xcode installation selected and the iOS Simulator SDK avai
 ./sdk/ios/scripts/check.sh
 ```
 
-The script runs `swift format lint`, `swift build`, `swift test` on macOS, and builds the `Path-Package` scheme for the generic iOS Simulator destination. The GitHub Actions workflow runs the same script on pushes to `main` and on pull requests that touch the package or its workflow.
+The script runs `swift format lint`, `swift build`, `swift test` on macOS, builds the `Path-Package` scheme for the generic iOS Simulator destination, and runs the autocapture tests on an available iPhone simulator. The GitHub Actions workflow runs the same script on pushes to `main` and on pull requests that touch the package or its workflow.
