@@ -11,17 +11,17 @@ make -C deploy up
 make -C deploy smoke
 ```
 
-The first build compiles the pinned MinIO server and client from source. CI builds the same image and caches its build layers. MinIO creates the private `path-replay` bucket before its healthcheck passes.
+Replay chunks go to an S3-compatible object store. By default `deploy/.env.example` enables the `bundled-s3` Compose profile, which runs SeaweedFS (`chrislusf/seaweedfs`, pinned by tag and digest) as a single `weed server -s3` process. It reads `PATH_S3_ACCESS_KEY` and `PATH_S3_SECRET_KEY` from `deploy/.env`, creates the private `PATH_S3_BUCKET` (default `path-replay`) before its healthcheck passes, and keeps data in the `seaweedfs-data` volume. Anonymous requests are refused.
 
 ## Network and credentials
 
 HAProxy publishes `http://127.0.0.1:18080` and forwards TCP to Caddy. Set `PATH_HTTP_PORT` to change the host port. `/healthz` and `/v1/*` route to the collector, and `/api/*` routes to the API. Every other path serves the dashboard. Each service's `/readyz` endpoint is reachable from inside Compose on port 8080; the edge returns 404 for `/readyz`.
 
-ClickHouse HTTP (8123), Postgres (5432), and MinIO S3 (9000) are reachable on the Compose network. If the default `172.31.242.0/24` network conflicts with another network, set `PATH_NETWORK_SUBNET`, `PATH_NETWORK_IP_RANGE`, `PATH_COLLECTOR_IP`, `PATH_API_IP`, `PATH_MIGRATE_IP`, `PATH_CADDY_IP`, and `PATH_EDGE_IP` together. Pick five distinct IPv4 service addresses outside the dynamic range and leave the gateway available. The default dynamic range is `172.31.242.128/25`. Recreate the Compose network after changing these settings.
+ClickHouse HTTP (8123), Postgres (5432), and SeaweedFS S3 (8333) are reachable on the Compose network. If the default `172.31.242.0/24` network conflicts with another network, set `PATH_NETWORK_SUBNET`, `PATH_NETWORK_IP_RANGE`, `PATH_COLLECTOR_IP`, `PATH_API_IP`, `PATH_MIGRATE_IP`, `PATH_CADDY_IP`, and `PATH_EDGE_IP` together. Pick five distinct IPv4 service addresses outside the dynamic range and leave the gateway available. The default dynamic range is `172.31.242.128/25`. Recreate the Compose network after changing these settings.
 
 The ClickHouse migration user uses SHA-256 authentication and accepts connections from the migrator's fixed IP or IPv4 loopback. The migrator provisions `path_ingest` for inserts and `path_query` for read-only queries. Each account accepts connections only from its service's fixed IPv4 address. The query profile caps each query at 15 seconds and 512 MiB.
 
-The migrator uses the Postgres admin credentials to create the API's `path_api` login. Set a separate `POSTGRES_API_PASSWORD` in `deploy/.env`. The login can read `users`, `projects` and `members`, and read and write `sessions` and `saved_reports`. It has no access to `write_keys` and cannot create schema objects. Postgres and MinIO each have a 512 MiB container memory limit. The migrator and HAProxy each have a 128 MiB limit.
+The migrator uses the Postgres admin credentials to create the API's `path_api` login. Set a separate `POSTGRES_API_PASSWORD` in `deploy/.env`. The login can read `users`, `projects` and `members`, read and write `sessions` and `saved_reports`, and read, insert and update `project_settings`. It has no access to `write_keys` and cannot create schema objects. Postgres and SeaweedFS each have a 512 MiB container memory limit. The migrator and HAProxy each have a 128 MiB limit.
 
 ## Dashboard and API
 
@@ -33,7 +33,21 @@ Signing in sets an HttpOnly, SameSite=Strict session cookie named `__Host-path_s
 
 API reads from ClickHouse use bound query parameters, `readonly=2`, result row and byte caps, and a 10-second `max_execution_time` plus a matching request deadline. ClickHouse cancels a read when the API drops the request. The `path_query_limits` profile lets a query lower `max_execution_time` but caps it at 15 seconds, and pins `readonly` and the 512 MiB memory limit. Analytics queries (insights, funnels, retention, persons) read `path.events` with `FINAL` so retried copies of an event count once, and resolve identity merges through the latest `person_overrides` row. A query that hits a time, memory or result limit returns HTTP 422 `query_too_expensive`.
 
-The migrator also creates the collector's `path_collector` login with `POSTGRES_COLLECTOR_PASSWORD`. That role can only read `write_keys` and holds at most four connections. Server images build from the repository root because `server/go.mod` uses the local `spec` module; the root `.dockerignore` sends only `server/` and `spec/`.
+The migrator also creates the collector's `path_collector` login with `POSTGRES_COLLECTOR_PASSWORD`. That role can only read `write_keys` and `project_settings` and holds at most four connections. Server images build from the repository root because `server/go.mod` uses the local `spec` module; the root `.dockerignore` sends only `server/` and `spec/`.
+
+## Object storage
+
+The collector writes replay chunks and the API reads and expires them through the S3 API with AWS Signature Version 4, so any S3-compatible store works:
+
+| Setting | Default | Notes |
+|---|---|---|
+| `PATH_S3_ENDPOINT` | `http://seaweedfs:8333` | Origin only, for example `https://s3.eu-central-1.amazonaws.com`, `https://<account>.r2.cloudflarestorage.com` or `https://s3.eu-central-003.backblazeb2.com`. |
+| `PATH_S3_REGION` | `us-east-1` | R2 uses `auto`. |
+| `PATH_S3_BUCKET` | `path-replay` | Create it yourself on an external store. Keep it private. |
+| `PATH_S3_ACCESS_KEY`, `PATH_S3_SECRET_KEY` | required | Grant get, put, delete and list on the bucket only. |
+| `PATH_S3_FORCE_PATH_STYLE` | `1` | `0` uses virtual-hosted addressing (`<bucket>.<endpoint host>`). |
+
+To use an external store, remove `bundled-s3` from `COMPOSE_PROFILES` in `deploy/.env` and set the variables above; the collector and API start without the SeaweedFS container. Objects are named `replay/{project_id}/{yyyy}/{mm}/{dd}/{session_id}/{chunk_index:08}.pb.gz` and stored with `Content-Encoding: gzip`. Path enforces replay retention itself, so do not add bucket lifecycle rules shorter than the longest project retention.
 
 ## Edge and VPS firewall
 
@@ -108,6 +122,5 @@ make -C deploy up
 
 - Per-project TTL.
 - Choosing JSON or String for ClickHouse event properties.
-- Per-key rate limiting and per-project ETags.
+- Per-key rate limiting.
 - Image digest pinning through Renovate.
-- Replacing bundled MinIO with Garage or SeaweedFS and adding an external S3 endpoint setting.
