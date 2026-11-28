@@ -1,52 +1,134 @@
-/* placeholder palette — replaced after design approval */
+/*
+ * Path design tokens: "Swiss data instrument".
+ * Warm paper and ink, hairline rules, IBM Plex Sans for interface text and
+ * IBM Plex Mono for data. Colour is reserved for meaning: event types,
+ * stream status and errors. Text tokens meet WCAG AA on every surface.
+ */
 
 :root {
   color-scheme: light;
 
-  --surface: #ffffff;
-  --surface-raised: #f5f5f5;
-  --text: #171717;
-  --text-muted: #525252;
-  --border: #8a8a8a;
-  --accent: #404040;
-  --accent-foreground: #ffffff;
-  --danger: #303030;
-  --danger-foreground: #ffffff;
-  --warning: #494949;
-  --success: #3d3d3d;
+  /* Surfaces (hue 90 keeps the neutrals warm instead of flat grey) */
+  --surface: oklch(98.6% 0.003 90);
+  --surface-raised: oklch(100% 0 0);
+  --surface-sunken: oklch(96.2% 0.004 90);
+  --surface-hover: oklch(95.4% 0.005 90);
 
-  --chart-1: #171717;
-  --chart-2: #292929;
-  --chart-3: #3d3d3d;
-  --chart-4: #505050;
-  --chart-5: #646464;
-  --chart-6: #777777;
-  --chart-7: #898989;
-  --chart-8: #9c9c9c;
+  /* Lines: hairline rules for structure, border for control outlines (>= 3:1) */
+  --rule: oklch(90.5% 0.004 90);
+  --rule-strong: oklch(82% 0.005 90);
+  --border: oklch(60% 0.006 90);
 
-  --radius: 0.25rem;
+  /* Text */
+  --text: oklch(21% 0.006 90);
+  --text-muted: oklch(45% 0.008 90);
+  --text-subtle: oklch(53% 0.008 90);
+
+  /* Interaction: ink for primary actions, cobalt only for focus and selection */
+  --accent: oklch(21% 0.006 90);
+  --accent-foreground: oklch(98.6% 0.003 90);
+  --focus: oklch(52% 0.2 262);
+  --selection: oklch(92% 0.04 262);
+
+  /* Status */
+  --live: oklch(52% 0.14 150);
+  --live-tint: oklch(95% 0.035 150);
+  --success: var(--live);
+  --warning: oklch(50% 0.11 65);
+  --warning-tint: oklch(95.5% 0.04 80);
+  --danger: oklch(50% 0.19 27);
+  --danger-tint: oklch(95.5% 0.025 27);
+  --danger-foreground: oklch(98.6% 0.003 90);
+
+  /* Event types: one hue each, readable as text on its tint and on surfaces */
+  --ev-track: oklch(49% 0.16 262);
+  --ev-track-tint: oklch(95% 0.022 262);
+  --ev-screen: oklch(48% 0.09 180);
+  --ev-screen-tint: oklch(95% 0.022 180);
+  --ev-autocapture: oklch(49% 0.11 60);
+  --ev-autocapture-tint: oklch(95.5% 0.035 75);
+  --ev-identify: oklch(49% 0.16 305);
+  --ev-identify-tint: oklch(95% 0.025 305);
+  --ev-alias: oklch(49% 0.14 350);
+  --ev-alias-tint: oklch(95% 0.022 350);
+  --ev-network-error: oklch(50% 0.19 27);
+  --ev-network-error-tint: oklch(95.5% 0.025 27);
+
+  /* Categorical chart series, ordered for neighbour contrast */
+  --chart-1: oklch(49% 0.16 262);
+  --chart-2: oklch(62% 0.13 60);
+  --chart-3: oklch(50% 0.09 180);
+  --chart-4: oklch(52% 0.17 350);
+  --chart-5: oklch(45% 0.12 305);
+  --chart-6: oklch(60% 0.12 140);
+  --chart-7: oklch(52% 0.17 27);
+  --chart-8: oklch(45% 0.01 90);
+
+  /* Shape, depth and motion */
+  --radius: 4px;
+  --radius-control: 2px;
+  --elevation-overlay:
+    0 0 0 1px var(--rule-strong), 0 12px 32px -12px oklch(0% 0 0 / 0.22);
+  --duration-fast: 120ms;
+  --duration-base: 180ms;
+  --duration-slow: 240ms;
+  --ease-out: cubic-bezier(0.2, 0.7, 0.2, 1);
+
+  /* Density */
+  --row-height: 2rem;
 
   @variant dark {
     color-scheme: dark;
 
-    --surface: #171717;
-    --surface-raised: #262626;
-    --text: #f5f5f5;
-    --text-muted: #a3a3a3;
-    --border: #737373;
-    --accent: #d4d4d4;
-    --accent-foreground: #171717;
-    --danger: #e5e5e5;
-    --danger-foreground: #171717;
-    --warning: #c0c0c0;
-    --success: #cccccc;
-    --chart-1: #f5f5f5;
-    --chart-2: #e1e1e1;
-    --chart-3: #cdcdcd;
-    --chart-4: #b9b9b9;
-    --chart-5: #a5a5a5;
-    --chart-6: #919191;
-    --chart-7: #7d7d7d;
-    --chart-8: #696969;
+    --surface: oklch(17.5% 0.005 90);
+    --surface-raised: oklch(21.5% 0.006 90);
+    --surface-sunken: oklch(15.2% 0.005 90);
+    --surface-hover: oklch(22.5% 0.006 90);
+
+    --rule: oklch(27.5% 0.006 90);
+    --rule-strong: oklch(35% 0.007 90);
+    --border: oklch(54% 0.008 90);
+
+    --text: oklch(93.5% 0.005 90);
+    --text-muted: oklch(74% 0.008 90);
+    --text-subtle: oklch(66% 0.008 90);
+
+    --accent: oklch(93.5% 0.005 90);
+    --accent-foreground: oklch(17.5% 0.005 90);
+    --focus: oklch(72% 0.15 262);
+    --selection: oklch(32% 0.07 262);
+
+    --live: oklch(76% 0.15 150);
+    --live-tint: oklch(26% 0.04 150);
+    --warning: oklch(80% 0.12 75);
+    --warning-tint: oklch(27% 0.04 75);
+    --danger: oklch(72% 0.16 27);
+    --danger-tint: oklch(26% 0.05 27);
+    --danger-foreground: oklch(17.5% 0.005 90);
+
+    --ev-track: oklch(76% 0.12 262);
+    --ev-track-tint: oklch(26% 0.045 262);
+    --ev-screen: oklch(78% 0.09 180);
+    --ev-screen-tint: oklch(25.5% 0.035 180);
+    --ev-autocapture: oklch(81% 0.11 75);
+    --ev-autocapture-tint: oklch(26.5% 0.04 75);
+    --ev-identify: oklch(77% 0.12 305);
+    --ev-identify-tint: oklch(26% 0.045 305);
+    --ev-alias: oklch(78% 0.11 350);
+    --ev-alias-tint: oklch(26% 0.04 350);
+    --ev-network-error: oklch(73% 0.16 27);
+    --ev-network-error-tint: oklch(26% 0.05 27);
+
+    --chart-1: oklch(74% 0.12 262);
+    --chart-2: oklch(80% 0.12 75);
+    --chart-3: oklch(76% 0.09 180);
+    --chart-4: oklch(74% 0.14 350);
+    --chart-5: oklch(70% 0.12 305);
+    --chart-6: oklch(78% 0.13 140);
+    --chart-7: oklch(70% 0.16 27);
+    --chart-8: oklch(72% 0.01 90);
+
+    --elevation-overlay:
+      0 0 0 1px var(--rule-strong), 0 16px 40px -12px oklch(0% 0 0 / 0.6);
   }
 }

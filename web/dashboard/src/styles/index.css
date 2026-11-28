@@ -1,5 +1,8 @@
 @import "tailwindcss";
 @import "tw-animate-css";
+@import "@fontsource-variable/ibm-plex-sans";
+@import "@fontsource/ibm-plex-mono/400.css";
+@import "@fontsource/ibm-plex-mono/500.css";
 @import "./tokens.css";
 
 @custom-variant dark {
@@ -17,18 +20,63 @@
   }
 }
 
+@theme {
+  --font-sans:
+    "IBM Plex Sans Variable", ui-sans-serif, system-ui, -apple-system,
+    "Segoe UI", sans-serif;
+  --font-mono:
+    "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 1rem;
+  --text-xs: 0.75rem;
+  --text-xs--line-height: 1rem;
+  --text-sm: 0.8125rem;
+  --text-sm--line-height: 1.25rem;
+  --text-md: 0.9375rem;
+  --text-md--line-height: 1.375rem;
+  --text-lg: 1.25rem;
+  --text-lg--line-height: 1.75rem;
+  --text-xl: 2rem;
+  --text-xl--line-height: 2.25rem;
+}
+
 @theme inline {
   --color-surface: var(--surface);
   --color-surface-raised: var(--surface-raised);
+  --color-surface-sunken: var(--surface-sunken);
+  --color-surface-hover: var(--surface-hover);
+  --color-rule: var(--rule);
+  --color-rule-strong: var(--rule-strong);
   --color-text: var(--text);
   --color-text-muted: var(--text-muted);
+  --color-text-subtle: var(--text-subtle);
   --color-border: var(--border);
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
+  --color-focus: var(--focus);
+  --color-selection: var(--selection);
+  --color-live: var(--live);
+  --color-live-tint: var(--live-tint);
   --color-danger: var(--danger);
+  --color-danger-tint: var(--danger-tint);
   --color-danger-foreground: var(--danger-foreground);
   --color-warning: var(--warning);
+  --color-warning-tint: var(--warning-tint);
   --color-success: var(--success);
+
+  --color-ev-track: var(--ev-track);
+  --color-ev-track-tint: var(--ev-track-tint);
+  --color-ev-screen: var(--ev-screen);
+  --color-ev-screen-tint: var(--ev-screen-tint);
+  --color-ev-autocapture: var(--ev-autocapture);
+  --color-ev-autocapture-tint: var(--ev-autocapture-tint);
+  --color-ev-identify: var(--ev-identify);
+  --color-ev-identify-tint: var(--ev-identify-tint);
+  --color-ev-alias: var(--ev-alias);
+  --color-ev-alias-tint: var(--ev-alias-tint);
+  --color-ev-network-error: var(--ev-network-error);
+  --color-ev-network-error-tint: var(--ev-network-error-tint);
 
   --color-chart-1: var(--chart-1);
   --color-chart-2: var(--chart-2);
@@ -39,39 +87,108 @@
   --color-chart-7: var(--chart-7);
   --color-chart-8: var(--chart-8);
 
+  /* shadcn/ui aliases used by the owned primitives */
   --color-background: var(--surface);
   --color-foreground: var(--text);
   --color-popover: var(--surface-raised);
   --color-popover-foreground: var(--text);
   --color-primary: var(--accent);
   --color-primary-foreground: var(--accent-foreground);
-  --color-secondary: var(--surface-raised);
+  --color-secondary: var(--surface-sunken);
   --color-secondary-foreground: var(--text);
-  --color-muted: var(--surface-raised);
+  --color-muted: var(--surface-sunken);
   --color-muted-foreground: var(--text-muted);
   --color-destructive: var(--danger);
   --color-input: var(--border);
-  --color-ring: var(--accent);
-  --radius-sm: calc(var(--radius) * 0.75);
+  --color-ring: var(--focus);
+
+  --radius-xs: var(--radius-control);
+  --radius-sm: var(--radius-control);
   --radius-md: var(--radius);
-  --radius-lg: calc(var(--radius) * 1.5);
+  --radius-lg: var(--radius);
+  --shadow-overlay: var(--elevation-overlay);
+  --ease-out: var(--ease-out);
 }
 
 @layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
   body {
     background: var(--surface);
     color: var(--text);
+    font-family: var(--font-sans);
+    font-size: var(--text-sm);
+    line-height: var(--text-sm--line-height);
+    font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  ::selection {
+    background: var(--selection);
   }
 
   h1 {
-    font-size: 1.5rem;
+    font-size: var(--text-lg);
+    line-height: var(--text-lg--line-height);
     font-weight: 600;
+    letter-spacing: -0.01em;
   }
 
   :focus-visible {
-    outline: 2px solid var(--accent);
+    outline: 2px solid var(--focus);
     outline-offset: 2px;
   }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+@utility caps {
+  font-size: var(--text-2xs);
+  line-height: var(--text-2xs--line-height);
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+@keyframes path-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 var(--live-tint);
+  }
+  50% {
+    box-shadow: 0 0 0 4px var(--live-tint);
+  }
+}
+
+@keyframes path-fresh {
+  from {
+    opacity: 0.9;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@utility animate-live-pulse {
+  animation: path-pulse 2s var(--ease-out) infinite;
+}
+
+@utility animate-fresh {
+  animation: path-fresh 1400ms var(--ease-out) forwards;
 }
 
 .path-toaster[data-sonner-toaster]
@@ -82,6 +199,6 @@
 
 .path-toaster[data-sonner-toaster]
   :is([data-sonner-toast], [data-button], [data-close-button]):focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
