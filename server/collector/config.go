@@ -1,7 +1,6 @@
 package main
 
 import (
-	"crypto/sha256"
 	"fmt"
 	"math"
 	"net/netip"
@@ -10,12 +9,16 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/risyadul/path/server/internal/clickhouse"
+	"github.com/risyadul/path/server/internal/postgres"
 )
 
 const (
-	defaultBatchBudget = 8 * maxBatchBytes
-	minBatchBudget     = (maxBatchBytes + maxGzipBytes) * 5 / 4
+	// Every client share (budget / clientBudgetDivisor) must hold one maximum
+	// batch, so an over-limit batch gets a deterministic 413 instead of a 429 loop.
+	minBatchBudget     = clientBudgetDivisor * maxBatchBytes
+	defaultBatchBudget = minBatchBudget
 	defaultIPLimit     = 64
 )
 
@@ -26,7 +29,7 @@ type config struct {
 	clickHouseURL      *url.URL
 	clickHouseUser     string
 	clickHousePassword string
-	writeKeys          [][sha256.Size]byte
+	postgres           *pgx.ConnConfig
 	batchBudget        int64
 	trustedProxy       netip.Addr
 	perIPLimit         int
@@ -72,19 +75,9 @@ func loadConfig(getenv func(string) string) (config, error) {
 		}
 	}
 
-	var writeKeys [][sha256.Size]byte
-	seen := make(map[[sha256.Size]byte]struct{})
-	for _, value := range strings.Split(getenv("PATH_WRITE_KEYS"), ",") {
-		key := strings.TrimSpace(value)
-		if len(key) < 32 || !bearerToken.MatchString(key) {
-			return config{}, fmt.Errorf("PATH_WRITE_KEYS must contain comma-separated Bearer tokens of at least 32 characters")
-		}
-		digest := sha256.Sum256([]byte(key))
-		if _, duplicate := seen[digest]; duplicate {
-			return config{}, fmt.Errorf("PATH_WRITE_KEYS contains a duplicate token")
-		}
-		seen[digest] = struct{}{}
-		writeKeys = append(writeKeys, digest)
+	pgConfig, err := postgres.Config(getenv)
+	if err != nil {
+		return config{}, err
 	}
 
 	return config{
@@ -92,7 +85,7 @@ func loadConfig(getenv func(string) string) (config, error) {
 		clickHouseURL:      clickHouseURL,
 		clickHouseUser:     user,
 		clickHousePassword: password,
-		writeKeys:          writeKeys,
+		postgres:           pgConfig,
 		batchBudget:        batchBudget,
 		trustedProxy:       trustedProxy,
 		perIPLimit:         perIPLimit,

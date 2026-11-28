@@ -67,7 +67,7 @@ func TestComposeSlowPhoneUploads(t *testing.T) {
 						t.Fatal(err)
 					}
 					defer response.Body.Close()
-					if response.StatusCode != http.StatusOK || response.Header.Get("X-Path-Ingest") != "dry-run" {
+					if response.StatusCode != http.StatusOK {
 						body, _ := io.ReadAll(response.Body)
 						t.Fatalf("phone upload returned HTTP %d: %s", response.StatusCode, body)
 					}
@@ -150,7 +150,7 @@ func TestComposeIdleUpload(t *testing.T) {
 
 func TestComposeConfigRange(t *testing.T) {
 	client := &http.Client{Timeout: 5 * time.Second}
-	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, baseURL(t)+"/v1/config?app_version=1.0.0", nil)
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, baseURL(t)+"/v1/config?app_version=1.0.0&sdk_name=path-android&sdk_version=1.0.0", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,11 +215,10 @@ func testComposeEmptyPOSTWithoutLength(t *testing.T) {
 	}
 }
 
+// writeKey returns the bootstrap key the migrate job stored in Postgres.
 func writeKey(t *testing.T) string {
 	t.Helper()
-	keys := compose(t, "exec", "-T", "collector", "printenv", "PATH_WRITE_KEYS")
-	key, _, _ := strings.Cut(keys, ",")
-	return strings.TrimSpace(key)
+	return composeEnv(t, "migrate", "PATH_BOOTSTRAP_WRITE_KEY")
 }
 
 func baseURL(t *testing.T) string {

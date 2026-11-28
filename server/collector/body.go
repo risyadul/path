@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"compress/gzip"
 	"errors"
 	"io"
@@ -13,9 +12,9 @@ import (
 )
 
 const (
-	maxBatchBytes = 10_000_000
+	maxBatchBytes = 2_500_000
 	// Allow for gzip framing while bounding headers and empty gzip members.
-	maxGzipBytes     = maxBatchBytes + 1_000_000
+	maxGzipBytes     = maxBatchBytes + 250_000
 	uploadChunkBytes = 32 << 10
 	smallUploadLimit = 256 << 10
 	maxGzipRatio     = 50
@@ -33,9 +32,9 @@ var (
 	errGzipRatio   = errors.New("gzip expansion exceeds the decoded-to-wire ratio limit")
 )
 
-func checkBatchFraming(r *http.Request) (compressed bool, status int) {
+func checkBatchFraming(r *http.Request) (compressed bool, failure *apiError) {
 	if r.ContentLength < 0 || (r.ContentLength == 0 && r.Header.Get("Content-Length") == "") {
-		return false, http.StatusLengthRequired
+		return false, &errLengthRequired
 	}
 	limit := int64(maxBatchBytes)
 	switch strings.ToLower(strings.TrimSpace(strings.Join(r.Header.Values("Content-Encoding"), ","))) {
@@ -43,16 +42,19 @@ func checkBatchFraming(r *http.Request) (compressed bool, status int) {
 	case "gzip":
 		compressed, limit = true, maxGzipBytes
 	default:
-		return false, http.StatusUnsupportedMediaType
+		return false, &errUnsupportedEncoding
 	}
 	if r.ContentLength > limit {
-		return false, http.StatusRequestEntityTooLarge
+		return false, &errBatchTooLarge
 	}
-	return compressed, 0
+	return compressed, nil
 }
 
 type uploadReader struct {
-	body             io.Reader
+	body io.Reader
+	// chargeWire is false for gzip, whose wire bytes stream through the
+	// decompressor and are never buffered; the decoded bytes are charged instead.
+	chargeWire       bool
 	controller       *http.ResponseController
 	reservation      *batchReservation
 	overall          time.Time
@@ -81,7 +83,7 @@ func (r *uploadReader) Read(p []byte) (int, error) {
 		credit := time.Duration(n) * time.Second / minUploadRate
 		r.progressDeadline = minTime(r.progressDeadline.Add(credit), now.Add(uploadGrace))
 		r.wireBytes += int64(n)
-		if !r.reservation.grow(r.wireBytes) {
+		if r.chargeWire && !r.reservation.grow(r.wireBytes) {
 			return 0, errBatchBudget
 		}
 	}
@@ -100,10 +102,11 @@ func minTime(a, b time.Time) time.Time {
 	return b
 }
 
+// decodeReader bounds decompressed output by the batch limit and by a ratio to
+// the declared wire length, which readBatchBody verifies after the last byte.
 type decodeReader struct {
 	gzip        io.Reader
 	reservation *batchReservation
-	wireBytes   int64
 	decoded     int64
 	ratioLimit  int64
 }
@@ -118,12 +121,18 @@ func (r *decodeReader) Read(p []byte) (int, error) {
 		return 0, errGzipRatio
 	}
 	r.decoded += int64(n)
-	if !r.reservation.grow(r.wireBytes + r.decoded) {
+	if !r.reservation.grow(r.decoded) {
 		return 0, errBatchBudget
 	}
 	return n, err
 }
 
+func gzipRatioLimit(wireBytes int64) int64 {
+	return max(gzipRatioFloor, wireBytes*maxGzipRatio)
+}
+
+// readBatchBody returns the uncompressed body. Gzip is decoded while it
+// streams in, so only decoded bytes are held and charged to the reservation.
 func readBatchBody(w http.ResponseWriter, r *http.Request, compressed bool, reservation *batchReservation) ([]byte, error) {
 	controller := http.NewResponseController(w)
 	start := time.Now()
@@ -132,12 +141,13 @@ func readBatchBody(w http.ResponseWriter, r *http.Request, compressed bool, rese
 	controller.SetWriteDeadline(overall.Add(responseTimeout))
 	upload := &uploadReader{
 		body:             http.MaxBytesReader(w, r.Body, r.ContentLength),
+		chargeWire:       !compressed,
 		controller:       controller,
 		reservation:      reservation,
 		overall:          overall,
 		progressDeadline: start.Add(uploadGrace),
 	}
-	body, err := io.ReadAll(upload)
+	body, err := readDecoded(upload, compressed, r.ContentLength, reservation)
 	controller.SetWriteDeadline(time.Now().Add(responseTimeout))
 	if err != nil {
 		return nil, err
@@ -146,39 +156,43 @@ func readBatchBody(w http.ResponseWriter, r *http.Request, compressed bool, rese
 		return nil, io.ErrUnexpectedEOF
 	}
 	controller.SetReadDeadline(time.Time{})
-	if compressed {
-		return decompressBatch(body, reservation)
-	}
 	return body, nil
 }
 
-func decompressBatch(body []byte, reservation *batchReservation) ([]byte, error) {
-	zip, err := gzip.NewReader(bytes.NewReader(body))
+func readDecoded(upload *uploadReader, compressed bool, wireLength int64, reservation *batchReservation) ([]byte, error) {
+	if !compressed {
+		return io.ReadAll(upload)
+	}
+	zip, err := gzip.NewReader(upload)
 	if err != nil {
 		return nil, err
 	}
 	defer zip.Close()
-	wireBytes := int64(len(body))
-	reader := &decodeReader{
-		gzip:        zip,
-		reservation: reservation,
-		wireBytes:   wireBytes,
-		ratioLimit:  max(gzipRatioFloor, wireBytes*maxGzipRatio),
+	body, err := io.ReadAll(&decodeReader{gzip: zip, reservation: reservation, ratioLimit: gzipRatioLimit(wireLength)})
+	if err != nil {
+		return nil, err
 	}
-	return io.ReadAll(reader)
+	// Trailing bytes after the last gzip member are rejected by the reader; this
+	// catches a short body that still ended on a member boundary.
+	if _, err := io.Copy(io.Discard, upload); err != nil {
+		return nil, err
+	}
+	return body, nil
 }
 
-func bodyErrorStatus(err error) int {
+func bodyError(err error) apiError {
 	var sizeError *http.MaxBytesError
 	var networkError net.Error
 	switch {
 	case errors.Is(err, errBatchBudget):
-		return http.StatusTooManyRequests
+		return errRateLimited
+	case errors.Is(err, errGzipRatio):
+		return errCompressionRatio
 	case errors.As(err, &sizeError):
-		return http.StatusRequestEntityTooLarge
+		return errBatchTooLarge
 	case errors.As(err, &networkError) && networkError.Timeout():
-		return http.StatusRequestTimeout
+		return errUploadTimeout
 	default:
-		return http.StatusBadRequest
+		return errInvalidBody
 	}
 }

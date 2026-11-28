@@ -177,9 +177,6 @@ func postBatch(ctx context.Context, client *http.Client, origin, key, body strin
 	if _, err := io.Copy(io.Discard, response.Body); err != nil {
 		return response.StatusCode, err
 	}
-	if response.StatusCode == http.StatusOK && response.Header.Get("X-Path-Ingest") != "dry-run" {
-		return response.StatusCode, errors.New("missing dry-run response header")
-	}
 	if response.StatusCode == http.StatusTooManyRequests && response.Header.Get("Retry-After") != "1" {
 		return response.StatusCode, errors.New("missing Retry-After response header")
 	}

@@ -39,9 +39,21 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	client := clickhouse.NewClient(cfg.clickHouseURL, cfg.clickHouseUser, cfg.clickHousePassword)
 	defer client.Close()
 
+	// Requests fail closed with 503 until the first key snapshot loads.
+	keys := newWriteKeyCache()
+	go keys.refresh(ctx, logger, postgresKeyLoader(cfg.postgres))
+
 	server := &http.Server{
-		Addr:              cfg.address,
-		Handler:           newHandler(logger, client.Ping, cfg.writeKeys, cfg.batchBudget, cfg.trustedProxy, cfg.perIPLimit),
+		Addr: cfg.address,
+		Handler: newHandler(handlerDeps{
+			logger:       logger,
+			clickHouse:   client.Ping,
+			keys:         keys,
+			store:        clickHouseStore{client: client},
+			batchBudget:  cfg.batchBudget,
+			trustedProxy: cfg.trustedProxy,
+			perIPLimit:   cfg.perIPLimit,
+		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		WriteTimeout:      responseTimeout,
 		MaxHeaderBytes:    16 << 10,

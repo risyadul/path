@@ -1,7 +1,6 @@
 package main
 
 import (
-	"crypto/sha256"
 	"errors"
 	"io"
 	"net/http"
@@ -23,6 +22,7 @@ func TestUploadChargesReceivedBytes(t *testing.T) {
 	start := time.Now()
 	upload := &uploadReader{
 		body:             strings.NewReader(strings.Repeat(" ", 3*32<<10)),
+		chargeWire:       true,
 		controller:       http.NewResponseController(httptest.NewRecorder()),
 		reservation:      &reservation,
 		overall:          start.Add(minUploadTime),
@@ -67,7 +67,7 @@ func TestBatchReadFailuresReleaseAdmission(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			budget := newBatchBudget(budgetBytes)
-			handler := batchHandler([][sha256.Size]byte{sha256.Sum256([]byte(testKey))}, budget, netip.Addr{}, 1)
+			handler := testBatchHandler(budget, netip.Addr{}, 1)
 			request := httptest.NewRequest(http.MethodPost, "/v1/batch", strings.NewReader(test.body))
 			request.Header.Set("Authorization", "Bearer "+testKey)
 			request.Header.Set("Content-Encoding", test.encoding)
@@ -112,21 +112,19 @@ func TestDecodedBytesRespectLargeAllowance(t *testing.T) {
 
 	const wireSize = 8 << 10
 	reservation := batchReservation{budget: budget, client: semaphore.NewWeighted(budgetBytes)}
-	if !reservation.grow(wireSize) {
-		t.Fatal("could not admit small wire body")
-	}
 	defer reservation.release()
 
+	// Gzip charges decoded bytes only; crossing the small-upload limit promotes
+	// the reservation to the large allowance, which the hold has exhausted.
 	reader := decodeReader{
-		gzip:        strings.NewReader(strings.Repeat(" ", smallUploadLimit)),
+		gzip:        strings.NewReader(strings.Repeat(" ", smallUploadLimit+1)),
 		reservation: &reservation,
-		wireBytes:   wireSize,
 		ratioLimit:  wireSize * maxGzipRatio,
 	}
 	if _, err := io.ReadAll(&reader); !errors.Is(err, errBatchBudget) {
 		t.Fatalf("got %v, want large-allowance failure", err)
 	}
-	if reservation.bytes <= wireSize || reservation.largeBytes != 0 {
+	if reservation.bytes < wireSize || reservation.largeBytes != 0 {
 		t.Fatalf("partial charge total=%d large=%d", reservation.bytes, reservation.largeBytes)
 	}
 	if !budget.total.TryAcquire(budgetBytes - hold.bytes - reservation.bytes) {
@@ -145,8 +143,7 @@ func TestGzipRatioBoundary(t *testing.T) {
 			reader := decodeReader{
 				gzip:        strings.NewReader(strings.Repeat(" ", int(length))),
 				reservation: &reservation,
-				wireBytes:   wire,
-				ratioLimit:  limit,
+				ratioLimit:  gzipRatioLimit(wire),
 			}
 			decoded, err := io.ReadAll(&reader)
 			reservation.release()
@@ -208,7 +205,7 @@ func TestUploadProgressDeadline(t *testing.T) {
 	}
 	upload.progressDeadline = time.Now().Add(-time.Millisecond)
 	upload.body = unreadBody{t}
-	if _, err := upload.Read(chunk); !errors.Is(err, os.ErrDeadlineExceeded) || bodyErrorStatus(err) != http.StatusRequestTimeout {
+	if _, err := upload.Read(chunk); !errors.Is(err, os.ErrDeadlineExceeded) || bodyError(err).status != http.StatusRequestTimeout {
 		t.Fatalf("got %v, want HTTP 408 progress timeout", err)
 	}
 	for size, want := range map[int64]time.Duration{

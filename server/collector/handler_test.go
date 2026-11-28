@@ -4,15 +4,11 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -26,12 +22,6 @@ const (
 	eventID  = "019bc460-d002-7000-8000-000000000000"
 	event2   = "019bc460-d002-7000-8000-000000000001"
 )
-
-func testHandler(check func(context.Context) error) http.Handler {
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	keys := [][sha256.Size]byte{sha256.Sum256([]byte(testKey)), sha256.Sum256([]byte(testKey2))}
-	return newHandler(logger, check, keys, defaultBatchBudget, netip.Addr{}, defaultIPLimit)
-}
 
 func TestEndpoints(t *testing.T) {
 	unavailable := errors.New("ClickHouse offline")
@@ -70,10 +60,12 @@ func TestEndpoints(t *testing.T) {
 	}
 }
 
+const configQuery = "?app_version=1.0.0&sdk_name=path-android&sdk_version=1.0.0"
+
 func TestConfigEndpoint(t *testing.T) {
 	handler := testHandler(nil)
 	first := httptest.NewRecorder()
-	request := httptest.NewRequest("GET", "/v1/config?app_version=1.0.0", nil)
+	request := httptest.NewRequest("GET", "/v1/config"+configQuery, nil)
 	request.Header.Set("Authorization", "Bearer "+testKey)
 	handler.ServeHTTP(first, request)
 	etag := first.Header().Get("ETag")
@@ -89,15 +81,19 @@ func TestConfigEndpoint(t *testing.T) {
 		ifNoneMatch string
 		wantStatus  int
 	}{
-		{"first request", "?app_version=1.0.0", testKey, "", 200},
-		{"strong match", "?app_version=1.0.0", testKey, etag, 304},
-		{"weak match in list", "?app_version=1.0.0", testKey, `"stale", W/` + etag, 304},
-		{"wildcard", "?app_version=1.0.0", testKey, "*", 304},
-		{"stale config", "?app_version=1.0.0", testKey, `"stale"`, 200},
-		{"missing version", "", testKey, "", 400},
-		{"blank version", "?app_version=%20", testKey, "", 400},
-		{"missing key", "?app_version=1.0.0", "", "", 401},
-		{"wrong key cannot revalidate", "?app_version=1.0.0", "wrong", etag, 401},
+		{"first request", configQuery, testKey, "", 200},
+		{"strong match", configQuery, testKey, etag, 304},
+		{"weak match in list", configQuery, testKey, `"stale", W/` + etag, 304},
+		{"wildcard", configQuery, testKey, "*", 304},
+		{"stale config", configQuery, testKey, `"stale"`, 200},
+		{"missing version", "?sdk_name=path-android&sdk_version=1.0.0", testKey, "", 400},
+		{"blank version", "?app_version=%20&sdk_name=path-android&sdk_version=1.0.0", testKey, "", 400},
+		{"missing SDK name", "?app_version=1.0.0&sdk_version=1.0.0", testKey, "", 400},
+		{"missing SDK version", "?app_version=1.0.0&sdk_name=path-android", testKey, "", 400},
+		{"repeated SDK name", configQuery + "&sdk_name=other", testKey, "", 400},
+		{"SDK version over 255 characters", "?app_version=1.0.0&sdk_name=path-android&sdk_version=" + strings.Repeat("9", 256), testKey, "", 400},
+		{"missing key", configQuery, "", "", 401},
+		{"wrong key cannot revalidate", configQuery, "wrong", etag, 401},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -168,7 +164,7 @@ func TestBatchAuth(t *testing.T) {
 				t.Fatalf("got HTTP %d, want %d", recorder.Code, test.want)
 			}
 			if test.want == 401 && (recorder.Header().Get("WWW-Authenticate") != "Bearer" ||
-				recorder.Header().Get("X-Path-Ingest") != "") {
+				!strings.Contains(recorder.Body.String(), `"code":"unauthorized"`)) {
 				t.Fatalf("unexpected unauthorized headers %v", recorder.Header())
 			}
 		})
@@ -217,13 +213,14 @@ func TestBatchRequest(t *testing.T) {
 		{"gzip above uncompressed limit", "gzip", gzipWithLevel(t, exactLimit+" ", gzip.NoCompression), 413, 0},
 		{"gzip above transport limit", "gzip", oversizedGzip(t), 413, 0},
 		{"exact event limit", "", []byte(atEventLimit), 200, maxEvents},
-		{"above event limit", "", []byte(aboveEventLimit), 400, 0},
+		{"above event limit", "", []byte(aboveEventLimit), 413, 0},
+		{"duplicate envelope field", "", []byte(strings.Replace(single, `"schema_version":1`, `"schema_version":1,"schema_version":1`, 1)), 400, 0},
+		{"unknown envelope field", "", []byte(strings.Replace(single, `"schema_version":1`, `"schema_version":1,"extra":true`, 1)), 400, 0},
+		{"numeric schema version 1.0", "", []byte(strings.Replace(single, `"schema_version":1`, `"schema_version":1.0`, 1)), 200, 1},
 	}
 
 	// Give the wire and decoded sizes room below admission limits to test framing.
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	keys := [][sha256.Size]byte{sha256.Sum256([]byte(testKey))}
-	handler := newHandler(logger, nil, keys, (maxBatchBytes+maxGzipBytes)*clientBudgetDivisor, netip.Addr{}, defaultIPLimit)
+	handler := testHandlerWithBudget((maxBatchBytes+maxGzipBytes)*clientBudgetDivisor, defaultIPLimit)
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			request := httptest.NewRequest("POST", "/v1/batch", bytes.NewReader(test.body))
@@ -239,14 +236,14 @@ func TestBatchRequest(t *testing.T) {
 			if recorder.Code != test.want {
 				t.Fatalf("got HTTP %d, want %d: %s", recorder.Code, test.want, recorder.Body.String())
 			}
+			if recorder.Header().Get("Content-Type") != "application/json" {
+				t.Fatalf("unexpected content type %v", recorder.Header())
+			}
 			if test.want != 200 {
-				if recorder.Header().Get("X-Path-Ingest") != "" {
-					t.Fatal("rejected request advertised dry-run acceptance")
-				}
+				checkErrorBody(t, recorder)
 				return
 			}
-			if recorder.Header().Get("X-Path-Ingest") != "dry-run" ||
-				recorder.Header().Get("Content-Type") != "application/json" {
+			if recorder.Header().Get("X-Path-Ingest") != "" {
 				t.Fatalf("unexpected batch headers %v", recorder.Header())
 			}
 
@@ -268,41 +265,6 @@ func TestBatchRequest(t *testing.T) {
 				t.Fatalf("unexpected result order %v", response.Results)
 			}
 		})
-	}
-}
-
-func TestBatchMixedResults(t *testing.T) {
-	payload := envelope(strings.Join([]string{
-		event(eventID), "null", "42", "[]", "{}", event("invalid"), `{"event_id":123}`,
-		`{"event_id":null}`, event(event2),
-	}, ","))
-	payload = strings.Replace(payload, "{", `{"future_batch_field":{"nested":true},`, 1)
-	request := httptest.NewRequest("POST", "/v1/batch", strings.NewReader(payload))
-	request.Header.Set("Authorization", "Bearer "+testKey)
-	response := httptest.NewRecorder()
-	testHandler(nil).ServeHTTP(response, request)
-	if response.Code != http.StatusOK || response.Header().Get("X-Path-Ingest") != "dry-run" {
-		t.Fatalf("got HTTP %d and headers %v", response.Code, response.Header())
-	}
-	var parsed struct {
-		Results []eventResult `json:"results"`
-	}
-	if err := json.Unmarshal(response.Body.Bytes(), &parsed); err != nil {
-		t.Fatal(err)
-	}
-	want := []eventResult{
-		{Index: 0, EventID: eventID, Status: "accepted"},
-		{Index: 1, Status: "drop", Reason: "invalid_event"},
-		{Index: 2, Status: "drop", Reason: "invalid_event"},
-		{Index: 3, Status: "drop", Reason: "invalid_event"},
-		{Index: 4, Status: "drop", Reason: "invalid_event_id"},
-		{Index: 5, Status: "drop", Reason: "invalid_event_id"},
-		{Index: 6, Status: "drop", Reason: "invalid_event_id"},
-		{Index: 7, Status: "drop", Reason: "invalid_event_id"},
-		{Index: 8, EventID: event2, Status: "accepted"},
-	}
-	if !slices.Equal(parsed.Results, want) {
-		t.Fatalf("got %+v, want %+v", parsed.Results, want)
 	}
 }
 
@@ -331,10 +293,8 @@ func (b unreadBody) Read([]byte) (int, error) {
 }
 
 func TestBatchBackpressure(t *testing.T) {
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	keys := [][sha256.Size]byte{sha256.Sum256([]byte(testKey))}
 	payload := envelope(event(eventID))
-	handler := newHandler(logger, nil, keys, defaultBatchBudget, netip.Addr{}, 1)
+	handler := testHandlerWithBudget(defaultBatchBudget, 1)
 	started := make(chan struct{})
 	release := make(chan struct{})
 	first := httptest.NewRequest("POST", "/v1/batch", &blockedBody{
@@ -369,14 +329,6 @@ func TestBatchBackpressure(t *testing.T) {
 	if overloadResponse.Code != http.StatusTooManyRequests || overloadResponse.Header().Get("Retry-After") != "1" {
 		t.Fatalf("got HTTP %d with headers %v", overloadResponse.Code, overloadResponse.Header())
 	}
-}
-
-func envelope(events string) string {
-	return fmt.Sprintf(`{"schema_version":1,"batch_id":%q,"sent_at":"2026-11-28T00:00:00Z","events":[%s]}`, batchID, events)
-}
-
-func event(id string) string {
-	return fmt.Sprintf(`{"event_id":%q,"properties":{"optional":"ignored in dry-run"}}`, id)
 }
 
 func gzipBytes(t *testing.T, value string) []byte {
@@ -441,9 +393,8 @@ func TestBatchRequiresAccurateLength(t *testing.T) {
 func TestGzipReleasesPartialReservationOnOverload(t *testing.T) {
 	payload := envelope(event(eventID)) + strings.Repeat(" ", 2048)
 	compressed := gzipBytes(t, payload)
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	keys := [][sha256.Size]byte{sha256.Sum256([]byte(testKey))}
-	handler := newHandler(logger, nil, keys, int64(len(compressed)+len(payload)-1)*clientBudgetDivisor, netip.Addr{}, defaultIPLimit)
+	// Gzip charges only decoded bytes, so one byte short of the payload overloads it.
+	handler := testHandlerWithBudget(int64(len(payload)-1)*clientBudgetDivisor, defaultIPLimit)
 
 	send := func(body []byte, encoding string) *httptest.ResponseRecorder {
 		request := httptest.NewRequest(http.MethodPost, "/v1/batch", bytes.NewReader(body))
@@ -458,7 +409,7 @@ func TestGzipReleasesPartialReservationOnOverload(t *testing.T) {
 	if response.Code != http.StatusTooManyRequests || response.Header().Get("Retry-After") != "1" {
 		t.Fatalf("gzip overload returned HTTP %d with headers %v", response.Code, response.Header())
 	}
-	if response := send([]byte(payload), "identity"); response.Code != http.StatusOK {
+	if response := send([]byte(envelope(event(eventID))), "identity"); response.Code != http.StatusOK {
 		t.Fatalf("next request returned HTTP %d after gzip overload", response.Code)
 	}
 }

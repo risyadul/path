@@ -1,0 +1,7 @@
+# Server images build from the repository root so they can use the local spec
+# module (server/go.mod replaces it with ../spec). Send only those two trees.
+*
+!server
+!spec
+spec/fixtures
+**/*_test.go

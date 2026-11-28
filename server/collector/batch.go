@@ -1,176 +1,141 @@
 package main
 
 import (
-	"bytes"
-	"crypto/sha256"
-	"crypto/subtle"
+	"context"
 	"encoding/json"
-	"errors"
+	"log/slog"
 	"net/http"
 	"net/netip"
-	"regexp"
 	"strings"
 	"time"
 )
 
-var uuidV7 = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+const storeTimeout = 10 * time.Second
 
-const maxEvents = 2000
-
-type batch struct {
-	SchemaVersion int         `json:"schema_version"`
-	BatchID       string      `json:"batch_id"`
-	SentAt        *time.Time  `json:"sent_at"`
-	Events        batchEvents `json:"events"`
+type batchIngest struct {
+	logger       *slog.Logger
+	keys         *writeKeyCache
+	store        eventStore
+	now          func() time.Time
+	budget       batchBudget
+	clients      *clientUploads
+	trustedProxy netip.Addr
 }
 
-type batchEvents []json.RawMessage
-
-func (events *batchEvents) UnmarshalJSON(data []byte) error {
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	open, err := decoder.Token()
-	if err != nil || open != json.Delim('[') {
-		return errors.New("events must be an array")
+func newBatchIngest(deps handlerDeps, budget batchBudget) *batchIngest {
+	return &batchIngest{
+		logger: deps.logger,
+		keys:   deps.keys,
+		store:  deps.store,
+		now:    deps.now,
+		budget: budget,
+		clients: &clientUploads{
+			clients:     make(map[netip.Addr]*uploadClient),
+			inFlightMax: deps.perIPLimit,
+			clientBytes: budget.clientBytes,
+		},
+		trustedProxy: deps.trustedProxy,
 	}
-
-	// Enforce the count while decoding so a small body cannot allocate millions of results.
-	*events = (*events)[:0]
-	for decoder.More() {
-		if len(*events) == maxEvents {
-			return errors.New("too many events")
-		}
-		var event json.RawMessage
-		if err := decoder.Decode(&event); err != nil {
-			return err
-		}
-		*events = append(*events, event)
-	}
-	// Unmarshal has already verified the complete JSON value, including the closing bracket.
-	return nil
 }
 
-type eventResult struct {
-	Index   int    `json:"index"`
-	EventID string `json:"event_id,omitempty"`
-	Status  string `json:"status"`
-	Reason  string `json:"reason,omitempty"`
+func (b *batchIngest) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	projectID, failure := authorizeProject(r, b.keys)
+	if failure != nil {
+		rejectBatch(w, *failure)
+		return
+	}
+	compressed, failure := checkBatchFraming(r)
+	if failure != nil {
+		rejectBatch(w, *failure)
+		return
+	}
+	client := b.clients.tryAcquire(clientKey(clientIP(r, b.trustedProxy)), time.Now())
+	if client == nil {
+		rejectBatch(w, errRateLimited)
+		return
+	}
+	defer b.clients.release(client)
+
+	reservation := batchReservation{
+		budget: b.budget, client: client.bytes, declaredLarge: r.ContentLength > smallUploadLimit,
+	}
+	defer reservation.release()
+
+	body, err := readBatchBody(w, r, compressed, &reservation)
+	if err != nil {
+		rejectBatch(w, bodyError(err))
+		return
+	}
+	batch, err := parseEnvelope(body)
+	if err != nil {
+		writeError(w, envelopeError(err))
+		return
+	}
+	results := b.ingest(r.Context(), projectID, batch)
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(struct {
+		Results []eventResult `json:"results"`
+	}{Results: results})
 }
 
-func batchHandler(writeKeys [][sha256.Size]byte, budget batchBudget, trustedProxy netip.Addr, perIPLimit int) http.HandlerFunc {
-	clients := clientUploads{
-		clients:     make(map[netip.Addr]*uploadClient),
-		inFlightMax: perIPLimit,
-		clientBytes: budget.clientBytes,
+func (b *batchIngest) ingest(ctx context.Context, projectID string, batch batchEnvelope) []eventResult {
+	receivedAt := b.now().UTC()
+	results, rows, stripped := processEvents(batchContext{
+		projectID:  projectID,
+		receivedAt: receivedAt,
+		skew:       clockSkew(receivedAt, batch.sentAt),
+	}, batch.events)
+	if stripped > 0 {
+		b.logger.Info("stripped unknown event fields", "project_id", projectID, "count", stripped)
 	}
-	return func(w http.ResponseWriter, r *http.Request) {
-		if !authorized(r.Header.Values("Authorization"), writeKeys) {
-			rejectUnreadBody(w)
-			writeUnauthorized(w)
-			return
-		}
-
-		compressed, status := checkBatchFraming(r)
-		if status != 0 {
-			rejectBatch(w, status)
-			return
-		}
-		client := clients.tryAcquire(clientKey(clientIP(r, trustedProxy)), time.Now())
-		if client == nil {
-			rejectBatch(w, http.StatusTooManyRequests)
-			return
-		}
-		defer clients.release(client)
-
-		reservation := batchReservation{
-			budget: budget, client: client.bytes, declaredLarge: r.ContentLength > smallUploadLimit,
-		}
-		defer reservation.release()
-
-		body, err := readBatchBody(w, r, compressed, &reservation)
-		if err != nil {
-			if errors.Is(err, errGzipRatio) {
-				http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
-			} else {
-				rejectBatch(w, bodyErrorStatus(err))
+	if len(rows.events) == 0 {
+		return results
+	}
+	rows.batchID = batch.batchID
+	// Finish an insert the client stopped waiting for; the retry is deduplicated.
+	storeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
+	defer cancel()
+	if err := b.store.store(storeCtx, rows); err != nil {
+		b.logger.Warn("batch insert failed; valid events get retry", "project_id", projectID, "events", len(rows.events), "error", err)
+		for index := range results {
+			if results[index].Status == "accepted" {
+				results[index].Status = "retry"
 			}
-			return
 		}
+	}
+	return results
+}
 
-		var payload batch
-		if err := json.Unmarshal(body, &payload); err != nil ||
-			payload.SchemaVersion != 1 || !uuidV7.MatchString(payload.BatchID) ||
-			payload.SentAt == nil || len(payload.Events) == 0 {
-			http.Error(w, "invalid batch envelope", http.StatusBadRequest)
-			return
-		}
-
-		results := make([]eventResult, len(payload.Events))
-		for index, event := range payload.Events {
-			results[index] = validateEvent(index, event)
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("X-Path-Ingest", "dry-run")
-		json.NewEncoder(w).Encode(struct {
-			Results []eventResult `json:"results"`
-		}{Results: results})
+func authorizeProject(r *http.Request, keys *writeKeyCache) (string, *apiError) {
+	token, ok := bearer(r.Header.Values("Authorization"))
+	if !ok {
+		return "", &errUnauthorized
+	}
+	projectID, ok, loaded := keys.project(token)
+	switch {
+	case !loaded:
+		return "", &errKeysUnavailable
+	case !ok:
+		return "", &errUnauthorized
+	default:
+		return projectID, nil
 	}
 }
 
-func validateEvent(index int, raw json.RawMessage) eventResult {
-	if raw[0] != '{' {
-		return eventResult{Index: index, Status: "drop", Reason: "invalid_event"}
+func bearer(headers []string) (string, bool) {
+	if len(headers) != 1 {
+		return "", false
 	}
-	var event struct {
-		EventID string `json:"event_id"`
+	scheme, token, _ := strings.Cut(headers[0], " ")
+	token = strings.TrimLeft(token, " ")
+	if !strings.EqualFold(scheme, "Bearer") || !bearerToken.MatchString(token) {
+		return "", false
 	}
-	if err := json.Unmarshal(raw, &event); err != nil || !uuidV7.MatchString(event.EventID) {
-		return eventResult{Index: index, Status: "drop", Reason: "invalid_event_id"}
-	}
-	return eventResult{Index: index, EventID: event.EventID, Status: "accepted"}
+	return token, true
 }
 
 func rejectUnreadBody(w http.ResponseWriter) {
 	// Prevent net/http from draining unfinished request bodies on early responses.
 	w.Header().Set("Connection", "close")
 	http.NewResponseController(w).SetReadDeadline(time.Now())
-}
-
-func authorizeWriteKey(w http.ResponseWriter, r *http.Request, writeKeys [][sha256.Size]byte) bool {
-	if authorized(r.Header.Values("Authorization"), writeKeys) {
-		return true
-	}
-	writeUnauthorized(w)
-	return false
-}
-
-func writeUnauthorized(w http.ResponseWriter) {
-	w.Header().Set("WWW-Authenticate", "Bearer")
-	http.Error(w, "unauthorized", http.StatusUnauthorized)
-}
-
-func authorized(headers []string, writeKeys [][sha256.Size]byte) bool {
-	if len(headers) != 1 {
-		return false
-	}
-	scheme, token, _ := strings.Cut(headers[0], " ")
-	token = strings.TrimLeft(token, " ")
-	if !strings.EqualFold(scheme, "Bearer") || !bearerToken.MatchString(token) {
-		return false
-	}
-
-	candidate := sha256.Sum256([]byte(token))
-	match := 0
-	for _, key := range writeKeys {
-		match |= subtle.ConstantTimeCompare(candidate[:], key[:])
-	}
-	return match == 1
-}
-
-func rejectBatch(w http.ResponseWriter, status int) {
-	rejectUnreadBody(w)
-	if status == http.StatusTooManyRequests {
-		w.Header().Set("Retry-After", "1")
-	}
-	http.Error(w, http.StatusText(status), status)
 }

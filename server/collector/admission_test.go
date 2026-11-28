@@ -1,7 +1,6 @@
 package main
 
 import (
-	"crypto/sha256"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,8 +17,7 @@ func TestBatchClientLimit(t *testing.T) {
 	proxy := netip.MustParseAddr("172.31.242.13")
 	ip := "198.51.100.10"
 	payload := envelope(event(eventID))
-	handler := batchHandler([][sha256.Size]byte{sha256.Sum256([]byte(testKey))},
-		newBatchBudget(defaultBatchBudget), proxy, inFlightMax)
+	handler := testBatchHandler(newBatchBudget(defaultBatchBudget), proxy, inFlightMax)
 
 	release := make(chan struct{})
 	defer func() {
@@ -102,7 +100,7 @@ func TestBatchAdmissionUnderSimulatedPressure(t *testing.T) {
 	} {
 		t.Run(profile.name, func(t *testing.T) {
 			budget := newBatchBudget(defaultBatchBudget)
-			handler := batchHandler([][sha256.Size]byte{sha256.Sum256([]byte(testKey))}, budget, netip.Addr{}, defaultIPLimit)
+			handler := testBatchHandler(budget, netip.Addr{}, defaultIPLimit)
 			release := make(chan struct{})
 			var requests sync.WaitGroup
 			t.Cleanup(func() {

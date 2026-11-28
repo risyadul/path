@@ -23,6 +23,8 @@ The ClickHouse migration user uses SHA-256 authentication and accepts connection
 
 The migrator uses the Postgres admin credentials to create the API's `path_api` login. Set a separate `POSTGRES_API_PASSWORD` in `deploy/.env`. The API currently only checks connectivity, so its login has no application table grants or schema creation privileges. Postgres and MinIO each have a 512 MiB container memory limit. The migrator and HAProxy each have a 128 MiB limit.
 
+The migrator also creates the collector's `path_collector` login with `POSTGRES_COLLECTOR_PASSWORD`. That role can only read `write_keys` and holds at most four connections. Server images build from the repository root because `server/go.mod` uses the local `spec` module; the root `.dockerignore` sends only `server/` and `spec/`.
+
 ## Edge and VPS firewall
 
 HAProxy tracks active TCP connections, with a ceiling of 256 per IPv4 source or IPv6 /64 and 2,048 total. Overflow connections close before reaching Caddy. HAProxy passes the socket source in PROXY v2. Caddy accepts PROXY metadata only from `PATH_EDGE_IP` and replaces the collector's `X-Forwarded-For` with the resolved client address. Only HAProxy publishes a host port. Stock Caddy has a five-second header timeout, a 30-second keep-alive idle timeout, a 512 MiB container limit, and a 410 MiB Go memory target. The collector controls upload progress.
@@ -42,19 +44,23 @@ For a CDN deployment, restrict the public origin at the firewall to the CDN's do
 
 ## Collector
 
-`PATH_WRITE_KEYS` takes comma-separated, distinct Bearer tokens of at least 32 characters. Treat these keys as public because they ship in mobile apps.
+Write keys live in Postgres `write_keys` as SHA-256 hashes. The collector loads active keys at startup and refreshes them every 30 seconds, so a revoked key stops working within one refresh. If a refresh fails, the collector keeps the last loaded keys. Until the first load succeeds, `/readyz` fails and batch and config requests get HTTP 503 with `Retry-After`. For local development or a first install, set `PATH_BOOTSTRAP_PROJECT_ID`, `PATH_BOOTSTRAP_WRITE_KEY` and optionally `PATH_BOOTSTRAP_PROJECT_NAME`; the migrator upserts that project and key on every run and leaves a revoked bootstrap key revoked. Treat write keys as public because they ship in mobile apps.
 
-A batch accepts 1–2,000 events and at most 10,000,000 uncompressed bytes. Gzip requests may send up to 11,000,000 compressed bytes and expand to at most the greater of 64 KiB or 50 times the wire size, subject to the same uncompressed limit. Exceeding the ratio returns HTTP 413 with a reason. A missing `Content-Length` returns HTTP 411. An invalid envelope returns HTTP 400. The response contains one result for each input index in order. A valid event ID yields `accepted`. An invalid event or event ID yields `drop` with a reason. The collector accepts unknown fields.
+A batch accepts 1–2,000 events and at most 2,500,000 uncompressed bytes. Gzip requests may send up to 2,750,000 compressed bytes and expand to at most the greater of 64 KiB or 50 times the declared wire size, subject to the same uncompressed limit. Over-limit batches always get HTTP 413 with a JSON body whose `code` is `batch_too_large`, `too_many_events` or `compression_ratio_exceeded`. A missing `Content-Length` returns HTTP 411. Malformed JSON or an invalid envelope returns HTTP 400. Every error body follows `spec/schema/v1/error-response.json`.
 
-`PATH_BATCH_DECODE_BUDGET_BYTES` defaults to 80,000,000 bytes with a minimum of 26,250,000 bytes. Headers do not reserve body capacity. The collector charges wire bytes as it reads them and gzip bytes as it decodes them, then releases the charge when the request finishes. Requests with a declared wire size or combined charge above 256 KiB share at most 80% of the budget.
+The response contains one result for each input index in order. The collector validates each event against the live v1 schema after truncating free-form strings and stripping unknown structured fields, and logs only the count of stripped fields. Invalid events get `drop` with a reason. It corrects device clock skew of more than two minutes from `sent_at`, drops events more than an hour in the future or older than seven days, and stores both the corrected and the client timestamp. Person IDs are UUIDv5 values derived from the project and the user or anonymous ID; `identify` and `alias` events also write `person_distinct_ids` and `person_overrides` rows.
 
-A single IPv4 address or IPv6 /64 can hold at most 1/32 of the total budget at a time, or 2,500,000 bytes by default. This also bounds the size of an individual request and counts both wire and decoded bytes for gzip. Each client can start 20 batches per second with a burst of 40. `PATH_BATCH_MAX_IN_FLIGHT_PER_IP` defaults to 64 as a backstop. Devices sharing a public IP also share these allowances. Reaching any admission limit returns HTTP 429 with `Retry-After: 1`.
+Valid events are inserted into ClickHouse with async inserts that wait for the acknowledgement, deduplicated by `insert_deduplication_token = <project_id>:<batch_id>`. A result is `accepted` only after ClickHouse acknowledges the insert. If an insert fails, every valid event gets `retry`, and a resent batch with the same `batch_id` is not stored twice. The collector never logs event payloads or write keys.
+
+`PATH_BATCH_DECODE_BUDGET_BYTES` defaults to 80,000,000 bytes, which is also the minimum: each client share must hold one maximum batch, so a valid batch never gets a 429 loop. Headers do not reserve body capacity. The collector charges plain bodies as it reads them. It decompresses gzip while the body streams in and charges only decoded bytes, since the compressed bytes are never buffered. It releases the charge when the request finishes. Requests with a declared wire size or combined charge above 256 KiB share at most 80% of the budget.
+
+A single IPv4 address or IPv6 /64 can hold at most 1/32 of the total budget at a time, or 2,500,000 bytes by default, which is exactly one maximum batch. Each client can start 20 batches per second with a burst of 40. `PATH_BATCH_MAX_IN_FLIGHT_PER_IP` defaults to 64 as a backstop. Devices sharing a public IP also share these allowances. Reaching any admission limit returns HTTP 429 with `Retry-After: 1`; 429 means transient contention only.
 
 Uploads start with ten seconds of time credit. Each KiB received adds a second of credit, capped at ten seconds, so a rate below 1 KiB/s spends credit. When the credit runs out, the collector returns HTTP 408. The overall upload deadline is still the declared wire size divided by 2 KiB/s, with a 30-second minimum and a 120-second maximum. After HTTP 408 or 429, SDKs should shrink the next batch and retry with backoff and jitter. Honor `Retry-After` as the minimum delay when present.
 
 The collector requires a finite `GOMEMLIMIT` and caps the decode budget at one quarter of that limit. Measurements reported for the scaffold put peak resident memory at about 3.6 bytes per charged byte, including buffer copies and JSON decoding. Compose sets a 384 MiB Go limit, a 512 MiB container memory limit, and a two-CPU cap.
 
-Successful batches include `X-Path-Ingest: dry-run`. Dry-run acceptance leaves ClickHouse empty. Replay ingestion returns HTTP 501. `GET /v1/config` requires a Bearer token and `app_version`. The response disables replay and supports ETag revalidation.
+Replay ingestion returns HTTP 501. `GET /v1/config` requires a Bearer token and exactly one each of `app_version`, `sdk_name` and `sdk_version`, each at most 255 characters. The response disables replay and supports ETag revalidation.
 
 ## Migrations
 
@@ -62,7 +68,7 @@ Compose waits for the databases to be reachable, runs `migrate`, then starts the
 
 Append a consecutively numbered SQL file for schema changes. Git normalizes migration files to LF so their checksums survive cross-platform checkouts. PostgreSQL applies SQL and records versions in a transaction. ClickHouse executes statements separated by a line containing `-- path:statement`. Keep each ClickHouse statement safe to replay after partial application.
 
-The pre-release ClickHouse `0001_init.sql` was edited in place to add a primary key prefix for `events`. Reset disposable volumes created from the earlier scaffold before trying this schema. Ordinary ClickHouse queries can count duplicates twice until merge. `FINAL` deduplicates matching sort keys and cannot use the `by_person` projection.
+ClickHouse `0003_event_columns.sql` replaces the M0 element columns with columns that follow the v1 element schema and adds `client_timestamp` and `previous_id`. The pre-release ClickHouse `0001_init.sql` was edited in place to add a primary key prefix for `events`. Reset disposable volumes created from the earlier scaffold before trying this schema. Ordinary ClickHouse queries can count duplicates twice until merge. `FINAL` deduplicates matching sort keys and cannot use the `by_person` projection.
 
 ## Tests and logs
 

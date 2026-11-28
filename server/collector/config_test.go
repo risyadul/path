@@ -20,19 +20,16 @@ func TestLoadConfig(t *testing.T) {
 		{"invalid ClickHouse port", "CLICKHOUSE_URL", "http://clickhouse:0", "CLICKHOUSE_URL port"},
 		{"missing ClickHouse user", "CLICKHOUSE_USER", "", "CLICKHOUSE_USER"},
 		{"missing ClickHouse password", "CLICKHOUSE_PASSWORD", "", "CLICKHOUSE_PASSWORD"},
-		{"missing keys", "PATH_WRITE_KEYS", "", "PATH_WRITE_KEYS"},
-		{"minimum key length", "PATH_WRITE_KEYS", "abcdefghijklmnopqrstuvwxyz012345," + testKey2, ""},
-		{"blank key", "PATH_WRITE_KEYS", testKey + ",," + testKey2, "PATH_WRITE_KEYS"},
-		{"short key", "PATH_WRITE_KEYS", "abcdefghijklmnopqrstuvwxyz01234", "PATH_WRITE_KEYS"},
-		{"duplicate key", "PATH_WRITE_KEYS", testKey + ", " + testKey, "PATH_WRITE_KEYS"},
-		{"custom decode budget", "PATH_BATCH_DECODE_BUDGET_BYTES", "29999999", ""},
-		{"decode budget below largest gzip reservation", "PATH_BATCH_DECODE_BUDGET_BYTES", "26249999", "PATH_BATCH_DECODE_BUDGET_BYTES"},
+		{"missing Postgres host", "POSTGRES_HOST", "", "POSTGRES_HOST"},
+		{"missing Postgres password", "POSTGRES_PASSWORD", "", "POSTGRES_PASSWORD"},
+		{"invalid Postgres port", "POSTGRES_PORT", "0", "POSTGRES_PORT"},
+		{"custom decode budget", "PATH_BATCH_DECODE_BUDGET_BYTES", "80000001", ""},
+		{"decode budget below one maximum batch per client", "PATH_BATCH_DECODE_BUDGET_BYTES", "79999999", "PATH_BATCH_DECODE_BUDGET_BYTES"},
 		{"custom per-IP cap", "PATH_BATCH_MAX_IN_FLIGHT_PER_IP", "7", ""},
 		{"zero per-IP cap", "PATH_BATCH_MAX_IN_FLIGHT_PER_IP", "0", "PATH_BATCH_MAX_IN_FLIGHT_PER_IP"},
 		{"custom trusted proxy", "PATH_CADDY_IP", "172.31.242.13", ""},
 		{"invalid trusted proxy", "PATH_CADDY_IP", "0.0.0.0/0", "PATH_CADDY_IP"},
 		{"malformed decode budget", "PATH_BATCH_DECODE_BUDGET_BYTES", "-1", "PATH_BATCH_DECODE_BUDGET_BYTES"},
-		{"invalid token", "PATH_WRITE_KEYS", testKey + " would leak key", "PATH_WRITE_KEYS"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -40,7 +37,11 @@ func TestLoadConfig(t *testing.T) {
 				"CLICKHOUSE_URL":      "http://clickhouse:8123",
 				"CLICKHOUSE_USER":     "path_test",
 				"CLICKHOUSE_PASSWORD": "fake-clickhouse-password",
-				"PATH_WRITE_KEYS":     testKey + ", " + testKey2,
+				"POSTGRES_HOST":       "postgres",
+				"POSTGRES_DB":         "path",
+				"POSTGRES_USER":       "path_collector",
+				"POSTGRES_PASSWORD":   "fake-collector-password",
+				"POSTGRES_SSLMODE":    "disable",
 			}
 			env[test.key] = test.value
 			cfg, err := loadConfig(func(key string) string { return env[key] })
@@ -60,7 +61,7 @@ func TestLoadConfig(t *testing.T) {
 			}
 			wantBudget := int64(defaultBatchBudget)
 			if test.key == "PATH_BATCH_DECODE_BUDGET_BYTES" {
-				wantBudget = 29_999_999
+				wantBudget = 80_000_001
 			}
 			if cfg.batchBudget != wantBudget {
 				t.Fatalf("got %d decode bytes, want %d", cfg.batchBudget, wantBudget)
@@ -76,9 +77,8 @@ func TestLoadConfig(t *testing.T) {
 			if cfg.perIPLimit != wantLimit || cfg.trustedProxy.String() != wantProxy {
 				t.Fatalf("got per-IP limit %d and trusted proxy %v, want %d and %s", cfg.perIPLimit, cfg.trustedProxy, wantLimit, wantProxy)
 			}
-			if cfg.address != wantAddress || len(cfg.writeKeys) != 2 ||
-				!authorized([]string{"Bearer " + testKey2}, cfg.writeKeys) {
-				t.Fatalf("unexpected address or keys for valid config")
+			if cfg.address != wantAddress || cfg.postgres == nil || cfg.postgres.User != "path_collector" {
+				t.Fatalf("unexpected address or Postgres settings for valid config")
 			}
 		})
 	}

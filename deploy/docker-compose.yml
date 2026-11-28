@@ -66,8 +66,8 @@ services:
 
   migrate:
     build:
-      context: ../server
-      dockerfile: migrate/Dockerfile
+      context: ..
+      dockerfile: server/migrate/Dockerfile
     restart: "no"
     mem_limit: 128m
     read_only: true
@@ -76,6 +76,10 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in deploy/.env}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
       POSTGRES_API_PASSWORD: ${POSTGRES_API_PASSWORD:?set POSTGRES_API_PASSWORD in deploy/.env}
+      POSTGRES_COLLECTOR_PASSWORD: ${POSTGRES_COLLECTOR_PASSWORD:?set POSTGRES_COLLECTOR_PASSWORD in deploy/.env}
+      PATH_BOOTSTRAP_PROJECT_ID: ${PATH_BOOTSTRAP_PROJECT_ID:-}
+      PATH_BOOTSTRAP_PROJECT_NAME: ${PATH_BOOTSTRAP_PROJECT_NAME:-}
+      PATH_BOOTSTRAP_WRITE_KEY: ${PATH_BOOTSTRAP_WRITE_KEY:-}
       CLICKHOUSE_URL: http://clickhouse:8123
       CLICKHOUSE_USER: ${CLICKHOUSE_USER:?set CLICKHOUSE_USER in deploy/.env}
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD in deploy/.env}
@@ -102,8 +106,8 @@ services:
     restart: unless-stopped
     mem_limit: 512m
     build:
-      context: ../server
-      dockerfile: collector/Dockerfile
+      context: ..
+      dockerfile: server/collector/Dockerfile
     environment:
       CLICKHOUSE_URL: http://clickhouse:8123
       CLICKHOUSE_USER: path_ingest
@@ -112,7 +116,10 @@ services:
       PATH_CADDY_IP: ${PATH_CADDY_IP:-172.31.242.13}
       PATH_BATCH_MAX_IN_FLIGHT_PER_IP: ${PATH_BATCH_MAX_IN_FLIGHT_PER_IP:-64}
       PATH_BATCH_DECODE_BUDGET_BYTES: ${PATH_BATCH_DECODE_BUDGET_BYTES:-80000000}
-      PATH_WRITE_KEYS: ${PATH_WRITE_KEYS:?set PATH_WRITE_KEYS in deploy/.env}
+      # Write keys come from Postgres through this SELECT-only role.
+      <<: *postgres-connection
+      POSTGRES_USER: path_collector
+      POSTGRES_PASSWORD: ${POSTGRES_COLLECTOR_PASSWORD:?set POSTGRES_COLLECTOR_PASSWORD in deploy/.env}
     networks:
       default:
         ipv4_address: ${PATH_COLLECTOR_IP:-172.31.242.10}
@@ -120,6 +127,8 @@ services:
       migrate:
         condition: service_completed_successfully
       clickhouse:
+        condition: service_healthy
+      postgres:
         condition: service_healthy
     stop_grace_period: 15s
     healthcheck:
@@ -132,8 +141,8 @@ services:
     restart: unless-stopped
     mem_limit: 256m
     build:
-      context: ../server
-      dockerfile: api/Dockerfile
+      context: ..
+      dockerfile: server/api/Dockerfile
     environment:
       CLICKHOUSE_URL: http://clickhouse:8123
       CLICKHOUSE_USER: path_query
