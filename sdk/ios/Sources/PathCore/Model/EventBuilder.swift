@@ -65,7 +65,7 @@ package struct EventBuilder {
       .alias, name: Self.aliasEventName, properties: [:], previousID: previousID, at: date, &state)
   }
 
-  private func merged(_ properties: [String: String], _ state: PathState) -> [String: String] {
+  func merged(_ properties: [String: String], _ state: PathState) -> [String: String] {
     guard !state.superProperties.isEmpty else { return Truncation.properties(properties) }
     // Event properties win over super properties with the same name.
     let combined = state.superProperties.merging(properties) { _, event in event }
@@ -78,7 +78,7 @@ package struct EventBuilder {
     }
   }
 
-  private func build(
+  func build(
     _ kind: WireEvent.Kind,
     name: String,
     properties: [String: String],

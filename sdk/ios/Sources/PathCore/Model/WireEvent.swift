@@ -1,7 +1,8 @@
 /// One event exactly as `spec/schema/v1/event.json` defines it.
 package struct WireEvent: Encodable, Sendable {
   package enum Kind: String, Encodable, Sendable {
-    case track, screen, identify, alias
+    case track, screen, identify, alias, autocapture
+    case networkError = "network_error"
   }
 
   package struct Screen: Encodable, Sendable {
@@ -33,6 +34,10 @@ package struct WireEvent: Encodable, Sendable {
   package let properties: [String: String]
   package let screen: Screen
   package let context: EventContext
+  /// Set only on `autocapture` events.
+  package var element: WireElement? = nil
+  /// Set only on `network_error` events.
+  package var network: WireNetwork? = nil
 
   package func encode(to encoder: any Encoder) throws {
     var container = encoder.container(keyedBy: CodingKeys.self)
@@ -47,6 +52,8 @@ package struct WireEvent: Encodable, Sendable {
     try container.encode(properties, forKey: .properties)
     try container.encode(screen, forKey: .screen)
     try container.encode(context, forKey: .context)
+    try container.encodeIfPresent(element, forKey: .element)
+    try container.encodeIfPresent(network, forKey: .network)
   }
 
   private enum CodingKeys: String, CodingKey {
@@ -56,7 +63,7 @@ package struct WireEvent: Encodable, Sendable {
     case userID = "user_id"
     case previousID = "previous_id"
     case sessionID = "session_id"
-    case properties, screen, context
+    case properties, screen, context, element, network
   }
 }
 

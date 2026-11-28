@@ -154,6 +154,14 @@ package final class Engine: @unchecked Sendable {
     case .screen(let name, let properties):
       guard isCapturing else { return }
       try enqueue(builder.screen(name, properties: properties, at: date, state: &state), at: date)
+    case .autocapture(let properties, let element):
+      guard isCapturing, let element = element() else { return }
+      try enqueue(
+        builder.autocapture(element, properties: properties, at: date, state: &state), at: date)
+    case .networkError(let network, let properties):
+      guard isCapturing else { return }
+      try enqueue(
+        builder.networkError(network, properties: properties, at: date, state: &state), at: date)
     case .identify(let userID, let traits):
       let event = builder.identify(userID, traits: traits, at: date, state: &state)
       try recordIdentityChange(event, at: date)
@@ -183,6 +191,11 @@ package final class Engine: @unchecked Sendable {
       updateFlushTimer()
       requestFlush { _ in done() }
     }
+  }
+
+  /// Trips the kill switch on the SDK queue; safe to call from any thread.
+  func tripAsync(_ error: any Error) {
+    queue.async { [self] in trip(error) }
   }
 
   private func enqueue(_ event: WireEvent?, at date: Date) throws {

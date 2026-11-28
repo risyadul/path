@@ -6,6 +6,11 @@ package enum Command: Sendable {
   case screenMetrics(ScreenMetrics)
   case track(String, properties: [String: String])
   case screen(String, properties: [String: String])
+  /// From `PathAutocapture`: `element` turns an immutable main-thread capture into the wire
+  /// element on the SDK queue, so selector building and encoding never run on the main thread.
+  /// It returns nil to drop the event.
+  case autocapture(properties: [String: String], element: @Sendable () -> WireElement?)
+  case networkError(WireNetwork, properties: [String: String])
   case identify(String, traits: [String: String])
   case alias(String)
   case reset
@@ -24,7 +29,7 @@ package enum Command: Sendable {
   /// effect and background tasks end.
   var admission: Admission {
     switch self {
-    case .track, .screen: return .event
+    case .track, .screen, .autocapture, .networkError: return .event
     case .setup, .optIn, .optOut, .reset, .background: return .always
     case .screenMetrics, .identify, .alias, .register, .unregister, .flush, .foreground,
       .protectedDataAvailable:
@@ -114,4 +119,12 @@ package struct EngineEnvironment: Sendable {
 @MainActor
 package enum PathKillSwitch {
   package internal(set) static var isTripped = false
+
+  /// For internal errors in other Path modules: disables capture in every module and stops the
+  /// shared engine for the rest of the process.
+  package static func trip(_ error: any Error) {
+    guard !isTripped else { return }
+    isTripped = true
+    Engine.shared.tripAsync(error)
+  }
 }
