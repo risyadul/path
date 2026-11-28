@@ -18,18 +18,27 @@ const (
 	keyLoadTimeout     = 5 * time.Second
 	// Bounds the snapshot so a runaway table cannot exhaust collector memory.
 	maxWriteKeys = 100_000
+	// A snapshot older than this no longer authorizes requests, so a key
+	// revoked during a long Postgres outage does not stay valid indefinitely.
+	maxKeySnapshotAge = 10 * time.Minute
 )
+
+type keySnapshot struct {
+	projects map[keyDigest]string
+	loadedAt time.Time
+}
 
 type keyDigest = [sha256.Size]byte
 
 // writeKeyCache maps SHA-256 digests of write keys to project IDs. Lookups
 // hash the presented token, so map access never compares secret bytes.
 type writeKeyCache struct {
-	snapshot atomic.Pointer[map[keyDigest]string]
+	snapshot atomic.Pointer[keySnapshot]
+	now      func() time.Time
 }
 
 func newWriteKeyCache() *writeKeyCache {
-	return &writeKeyCache{}
+	return &writeKeyCache{now: time.Now}
 }
 
 // staticWriteKeys returns a loaded cache, for tests and local tools.
@@ -44,21 +53,31 @@ func staticWriteKeys(keys map[string]string) *writeKeyCache {
 }
 
 func (c *writeKeyCache) store(projects map[keyDigest]string) {
-	c.snapshot.Store(&projects)
+	c.snapshot.Store(&keySnapshot{projects: projects, loadedAt: c.now()})
+}
+
+// current returns the snapshot while it is fresh enough to authorize requests.
+func (c *writeKeyCache) current() *keySnapshot {
+	snapshot := c.snapshot.Load()
+	if snapshot == nil || c.now().Sub(snapshot.loadedAt) > maxKeySnapshotAge {
+		return nil
+	}
+	return snapshot
 }
 
 func (c *writeKeyCache) loaded() bool {
-	return c.snapshot.Load() != nil
+	return c.current() != nil
 }
 
 // project returns the project for a token. loaded is false until the first
-// successful refresh, so callers fail closed instead of rejecting every key.
+// successful refresh and after refreshes have failed for maxKeySnapshotAge,
+// so callers fail closed with 503 instead of rejecting or trusting every key.
 func (c *writeKeyCache) project(token string) (projectID string, ok, loaded bool) {
-	projects := c.snapshot.Load()
-	if projects == nil {
+	snapshot := c.current()
+	if snapshot == nil {
 		return "", false, false
 	}
-	projectID, ok = (*projects)[sha256.Sum256([]byte(token))]
+	projectID, ok = snapshot.projects[sha256.Sum256([]byte(token))]
 	return projectID, ok, true
 }
 
@@ -89,7 +108,12 @@ func (c *writeKeyCache) refreshOnce(ctx context.Context, logger *slog.Logger, lo
 		return keyRefreshInterval
 	case c.loaded():
 		logger.Warn("write key refresh failed; keeping the last snapshot", "error", err)
-		return keyRefreshInterval
+		// Retry before the snapshot goes stale, not a full interval later.
+		untilStale := maxKeySnapshotAge - c.now().Sub(c.snapshot.Load().loadedAt)
+		return min(keyRefreshInterval, max(untilStale, keyRetryInterval))
+	case c.snapshot.Load() != nil:
+		logger.Error("write keys are stale; batch and config requests get 503", "max_age", maxKeySnapshotAge, "error", err)
+		return keyRetryInterval
 	default:
 		logger.Warn("write keys are not loaded yet", "error", err)
 		return keyRetryInterval

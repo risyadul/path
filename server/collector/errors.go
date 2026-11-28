@@ -17,7 +17,7 @@ type apiError struct {
 
 var (
 	errUnauthorized        = apiError{status: http.StatusUnauthorized, Code: "unauthorized", Message: "Missing or invalid project write key."}
-	errKeysUnavailable     = apiError{status: http.StatusServiceUnavailable, Code: "unavailable", Message: "Write keys are not loaded yet.", retryAfter: 5}
+	errKeysUnavailable     = apiError{status: http.StatusServiceUnavailable, Code: "unavailable", Message: "Write keys are not loaded or are out of date.", retryAfter: 5}
 	errMalformedJSON       = apiError{status: http.StatusBadRequest, Code: "malformed_json", Message: "The request body is not a single JSON document."}
 	errInvalidEnvelope     = apiError{status: http.StatusBadRequest, Code: "invalid_envelope", Message: "The batch envelope is invalid."}
 	errInvalidBody         = apiError{status: http.StatusBadRequest, Code: "invalid_body", Message: "The request body is incomplete or not valid gzip."}
