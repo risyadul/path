@@ -5,10 +5,14 @@ on:
     branches: [main]
     paths:
       - 'sdk/ios/**'
+      - 'spec/schema/**'
+      - 'spec/fixtures/**'
       - '.github/workflows/ios.yml'
   pull_request:
     paths:
       - 'sdk/ios/**'
+      - 'spec/schema/**'
+      - 'spec/fixtures/**'
       - '.github/workflows/ios.yml'
 
 permissions:

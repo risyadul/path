@@ -8,7 +8,36 @@ Path is a Swift package for iOS 15 and later. It uses Swift 6 language mode, whi
 | `PathAutocapture` | Screen and interaction capture |
 | `PathReplay` | Session replay |
 
-`PathAutocapture` and `PathReplay` depend on `PathCore`. All three targets build with their corresponding test targets. The package currently exposes no public SDK API.
+`PathAutocapture` and `PathReplay` depend on `PathCore`. All three targets build with their corresponding test targets. `PathCore` exposes the public API below; the other two products have no public API yet.
+
+## Usage
+
+```swift
+import PathCore
+
+Path.setup(writeKey: "<write key>", endpoint: URL(string: "https://path.example.com")!)
+Path.optIn()  // users are opted out until this is called
+Path.screen("Home")
+Path.track("Order Created", properties: ["shipment_type": "regular"])
+Path.identify("user-123", traits: ["plan": "pro"])
+```
+
+The API also has `alias(_:)`, `reset()`, `register(_:)`, `unregister(_:)`, `optOut()`, and `flush()`. Set `PathOptions(debugLogging: true)` to log SDK activity to the unified log under the `com.risyadul.path` subsystem; logs never include property values, user IDs, or keys. In a file that also imports SwiftUI, write `PathCore.Path`, because SwiftUI has its own `Path` type.
+
+## How PathCore works
+
+- **Callers never wait.** Each call records the time and a copy of its arguments, then hands them to one serial background queue. A full queue (1,000 pending calls) drops `track` and `screen` calls instead of blocking; consent, identity, and setup calls are never dropped. Setup reads only the screen size on the main thread.
+- **Events** follow `spec/schema/v1/event.json`: UUIDv7 event, session, anonymous, and batch IDs; millisecond timestamps with the local UTC offset; strings and property names truncated to 255 code points; at most 254 properties. Sessions rotate after 30 minutes without activity or 24 hours after they start. `device.id` is a random UUID per install, replaced by `reset()`.
+- **Queue.** SQLite through the system library, in Application Support (excluded from backup). It keeps at most 10,000 events, 10 MB, and 7 days, dropping the oldest first. An event leaves the queue only when the collector returns `accepted` or `drop` for it. `optOut()` deletes the queue.
+- **Delivery.** Gzipped `POST /v1/batch` with at most 50 events and 2.4 MB of uncompressed events. The SDK flushes every 15 seconds while the app is active, at 50 queued events, on entering the background (inside a background task), and when the network returns. A batch keeps its `batch_id` across retries after a network error, 408, 429, or 5xx, with full-jitter backoff from 1 to 30 seconds and `Retry-After` as a floor of up to one hour. Rows that get a per-event `retry` are resent under a new `batch_id`, because the collector deduplicates by batch ID. HTTP 413 halves the batch; other 4xx responses drop it.
+- **Remote config.** `GET /v1/config` at setup, on opt-in, and at most hourly on foreground, never while opted out. Responses and ETags are cached per project, app version, SDK name, and SDK version. `kill_switch` and `blocked_app_versions` stop capture and delivery.
+- **Safety.** An internal error disables the SDK for the rest of the process (`PathKillSwitch`, readable by the other modules on the main actor) and never crashes the host app. Queued events stay on disk.
+
+`PathCore` uses no Required Reason API besides `mach_absolute_time`. It does not use `UserDefaults` or file timestamps.
+
+## Tests
+
+`PathCoreTests` read the shared contract in `spec/`. A small test-only JSON Schema validator supports exactly the keywords those schemas use. It is checked against every fixture before it validates the batches and events the SDK produces against `spec/schema/v1/conformance/`. Delivery tests stub the network with `URLProtocol`.
 
 ## Main-thread budget
 
