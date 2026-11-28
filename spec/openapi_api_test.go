@@ -118,6 +118,10 @@ func TestAPIOpenAPIRejectsInvalidQueries(t *testing.T) {
 			`{"date_from":"11/01/2026","date_to":"2026-11-29","granularity":"day",` + series + `}`,
 			`{"date_from":"2026-11-01","date_to":"2026-11-29","granularity":"day",` + series +
 				`,"filters":[{"kind":"context","key":"plan","op":"gt"}]}`,
+			`{"date_from":"2026-11-01","date_to":"2026-11-29","granularity":"day","series":[{"measure":"total"}]}`,
+			`{"date_from":"2026-11-01","date_to":"2026-11-29","granularity":"day","series":[{"event":"a","defined_event_id":` +
+				`"77777777-7777-4777-8777-000000000001","measure":"total"}]}`,
+			`{"date_from":"2026-11-01","date_to":"2026-11-29","granularity":"day","series":[{"defined_event_id":"x","measure":"total"}]}`,
 		},
 		"FunnelRequest": {
 			`{"date_from":"2026-11-01","date_to":"2026-11-29","steps":[{"event":"a"}],"window_seconds":60}`,
@@ -125,6 +129,23 @@ func TestAPIOpenAPIRejectsInvalidQueries(t *testing.T) {
 		},
 		"RetentionRequest": {
 			`{"date_from":"2026-11-01","date_to":"2026-11-29","start_event":"a","return_event":"b","period":"month","periods":4}`,
+			`{"date_from":"2026-11-01","date_to":"2026-11-29","start_event":{"name":"a"},"return_event":"b","period":"day","periods":4}`,
+			`{"date_from":"2026-11-01","date_to":"2026-11-29","start_event":{"event":"a","defined_event_id":"77777777-7777-4777-8777-000000000001"},` +
+				`"return_event":"b","period":"day","periods":4}`,
+		},
+		"FunnelStep": {
+			`{"event":"a","count":-1,"conversion_from_first":0,"conversion_from_previous":0,"median_seconds_from_previous":null}`,
+		},
+		"DefinedEventInput": {
+			`{"name":"x"}`,
+			`{"name":"","rule":{"version":1,"match":"all","conditions":[{"field":"event","op":"eq","value":"a"}]}}`,
+			`{"name":"x","rule":{"version":2,"match":"all","conditions":[{"field":"event","op":"eq","value":"a"}]}}`,
+			`{"name":"x","rule":{"version":1,"match":"some","conditions":[{"field":"event","op":"eq","value":"a"}]}}`,
+			`{"name":"x","rule":{"version":1,"match":"all","conditions":[]}}`,
+			`{"name":"x","rule":{"version":1,"match":"all","conditions":[{"field":"properties","op":"eq","value":"a"}]}}`,
+			`{"name":"x","rule":{"version":1,"match":"all","conditions":[{"field":"event","op":"regex","value":".*"}]}}`,
+			`{"name":"x","rule":{"version":1,"match":"all","conditions":[{"field":"event","op":"eq","value":""}]}}`,
+			`{"name":"x","rule":{"version":1,"match":"all","sql":"1","conditions":[{"field":"event","op":"eq","value":"a"}]}}`,
 		},
 		"SavedReportInput": {
 			`{"name":"","kind":"insights","query":{}}`,

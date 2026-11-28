@@ -14,6 +14,14 @@ info:
     `csrf_required`. Errors use the `Error` body. Project-scoped endpoints
     return HTTP 404 both for unknown projects and for projects the signed-in
     user is not a member of.
+
+    Every member can read a project. Saved report and defined event changes
+    need the `owner`, `admin` or `editor` role; `viewer` members get HTTP 403
+    with code `forbidden`. `GET /api/v1/me` lists the role per project.
+
+    Wherever a query takes an event name (insights series, funnel steps,
+    retention start and return events) it also takes a defined event:
+    `{"defined_event_id": "<uuid>"}` instead of `{"event": "<name>"}`.
 servers:
   - url: /
 security:
@@ -173,10 +181,14 @@ paths:
   /api/v1/projects/{projectId}/event-names:
     get:
       operationId: listEventNames
-      summary: Event names for pickers
+      summary: Event names and defined events for pickers
       description: |
-        Names seen in the last 90 days, most frequent in the last 30 days
-        first. `count_30d` counts distinct event IDs approximately.
+        Defined events (`kind` defined) whose name contains `search`, in name
+        order, followed by stored event names (`kind` event) seen in the last
+        90 days, most frequent in the last 30 days first. `limit` applies to
+        each kind separately. `count_30d` counts distinct event IDs
+        approximately; `last_seen` is the newest event in the last 90 days, null
+        for a defined event that matched nothing in that time.
       parameters:
         - $ref: '#/components/parameters/ProjectId'
         - name: search
@@ -185,6 +197,12 @@ paths:
           schema:
             type: string
             maxLength: 255
+        - name: kind
+          in: query
+          description: Only defined events, or only stored event names. Both when omitted.
+          schema:
+            type: string
+            enum: [event, defined]
         - name: limit
           in: query
           schema:
@@ -522,7 +540,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthenticated'
         '403':
-          $ref: '#/components/responses/CsrfRequired'
+          $ref: '#/components/responses/CsrfOrForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -557,7 +575,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthenticated'
         '403':
-          $ref: '#/components/responses/CsrfRequired'
+          $ref: '#/components/responses/CsrfOrForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
     delete:
@@ -573,7 +591,142 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthenticated'
         '403':
+          $ref: '#/components/responses/CsrfOrForbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/projects/{projectId}/defined-events:
+    get:
+      operationId: listDefinedEvents
+      summary: Defined events, in name order
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+      responses:
+        '200':
+          description: Every defined event of the project (at most 1,000).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DefinedEvents'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      operationId: createDefinedEvent
+      summary: Define an event
+      description: |
+        Names are unique per project, ignoring case. The rule is stored
+        normalized (as the API re-encodes it) and applies to every stored
+        event, including events captured before the rule was created.
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DefinedEventInput'
+      responses:
+        '201':
+          description: The defined event.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DefinedEvent'
+        '400':
+          $ref: '#/components/responses/InvalidQuery'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/CsrfOrForbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/DefinedEventConflict'
+  /api/v1/projects/{projectId}/defined-events/preview:
+    post:
+      operationId: previewDefinedEvent
+      summary: What a rule matches, before saving it
+      description: |
+        Distinct matching events per UTC day for today and the 29 days before
+        it (dense, oldest first), their total, and the 20 newest matching
+        events. Any member may preview.
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DefinedEventPreviewRequest'
+      responses:
+        '200':
+          description: Daily counts and sample matches.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DefinedEventPreview'
+        '400':
+          $ref: '#/components/responses/InvalidQuery'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
           $ref: '#/components/responses/CsrfRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/QueryTooExpensive'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /api/v1/projects/{projectId}/defined-events/{definedEventId}:
+    put:
+      operationId: updateDefinedEvent
+      summary: Replace a defined event's name, description and rule
+      description: Saved reports refer to defined events by ID, so they follow the change.
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - $ref: '#/components/parameters/DefinedEventId'
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DefinedEventInput'
+      responses:
+        '200':
+          description: The updated defined event.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DefinedEvent'
+        '400':
+          $ref: '#/components/responses/InvalidQuery'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/CsrfOrForbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/DefinedEventConflict'
+    delete:
+      operationId: deleteDefinedEvent
+      summary: Delete a defined event
+      description: Queries that still reference it return HTTP 400.
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - $ref: '#/components/parameters/DefinedEventId'
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '204':
+          description: Deleted.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/CsrfOrForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
 components:
@@ -604,6 +757,13 @@ components:
       schema:
         type: string
         format: uuid
+    DefinedEventId:
+      name: definedEventId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
     ReportId:
       name: reportId
       in: path
@@ -624,6 +784,23 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
+    CsrfOrForbidden:
+      description: |
+        Missing `X-Path-CSRF` header (`csrf_required`), or the signed-in user
+        is a `viewer` of the project and cannot change it (`forbidden`).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    DefinedEventConflict:
+      description: |
+        Another defined event of the project has the same name, ignoring case
+        (`name_taken`), or the project already holds 1,000 defined events
+        (`defined_event_limit`).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
     Unauthenticated:
       description: No valid session (`unauthenticated`).
       content:
@@ -637,7 +814,9 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
     InvalidQuery:
-      description: The query or body is not valid (`invalid_request`); `message` names the field.
+      description: |
+        The query or body is not valid (`invalid_request`); `message` names the
+        field. A `defined_event_id` that does not exist in the project is invalid.
       content:
         application/json:
           schema:
@@ -696,13 +875,17 @@ components:
           type: string
     Project:
       type: object
-      required: [id, name]
+      required: [id, name, role]
       properties:
         id:
           type: string
           format: uuid
         name:
           type: string
+        role:
+          description: The signed-in user's role. Viewers cannot change saved reports or defined events.
+          type: string
+          enum: [owner, admin, editor, viewer]
     Me:
       type: object
       required: [user, projects]
@@ -720,6 +903,7 @@ components:
           projects:
             - id: 22222222-2222-4222-8222-222222222222
               name: Consumer app
+              role: owner
     LiveEvents:
       type: object
       required: [events, next_cursor]
@@ -1004,21 +1188,34 @@ components:
           type: array
           items:
             type: object
-            required: [event, type, count_30d, last_seen]
+            required: [event, type, kind, count_30d, last_seen]
             properties:
               event:
+                description: The event name, or the defined event's name.
                 type: string
               type:
+                description: The newest stored type of the name, or `defined`.
                 type: string
+              kind:
+                type: string
+                enum: [event, defined]
+              defined_event_id:
+                description: Defined events only.
+                type: string
+                format: uuid
               count_30d:
                 type: integer
                 minimum: 0
               last_seen:
-                type: string
-                format: date-time
+                oneOf:
+                  - type: 'null'
+                  - type: string
+                    format: date-time
       examples:
         - names:
-            - {event: Order Created, type: track, count_30d: 1204, last_seen: '2026-11-29T08:15:02.120Z'}
+            - {event: Pickup tapped, type: defined, kind: defined, defined_event_id: 77777777-7777-4777-8777-000000000001,
+               count_30d: 310, last_seen: '2026-11-29T08:10:44.000Z'}
+            - {event: Order Created, type: track, kind: event, count_30d: 1204, last_seen: '2026-11-29T08:15:02.120Z'}
     PropertyKeys:
       type: object
       required: [keys]
@@ -1055,10 +1252,17 @@ components:
           maxItems: 5
           items:
             type: object
-            required: [event, measure]
+            description: Set exactly one of `event` and `defined_event_id`.
+            required: [measure]
+            oneOf:
+              - required: [event]
+              - required: [defined_event_id]
             properties:
               event:
                 $ref: '#/components/schemas/EventName'
+              defined_event_id:
+                type: string
+                format: uuid
               measure:
                 type: string
                 enum: [total, uniques, per_user]
@@ -1079,6 +1283,7 @@ components:
           granularity: day
           series:
             - {event: Order Created, measure: uniques, filters: []}
+            - {defined_event_id: 77777777-7777-4777-8777-000000000001, measure: total}
           breakdown: {kind: property, key: plan}
           filters:
             - {kind: context, key: os_name, op: eq, value: Android}
@@ -1090,7 +1295,12 @@ components:
         label:
           type: string
         event:
+          description: The event name, or the defined event's name.
           type: string
+        defined_event_id:
+          description: Present when the series counts a defined event.
+          type: string
+          format: uuid
         measure:
           type: string
           enum: [total, uniques, per_user]
@@ -1151,10 +1361,16 @@ components:
           maxItems: 10
           items:
             type: object
-            required: [event]
+            description: Set exactly one of `event` and `defined_event_id`.
+            oneOf:
+              - required: [event]
+              - required: [defined_event_id]
             properties:
               event:
                 $ref: '#/components/schemas/EventName'
+              defined_event_id:
+                type: string
+                format: uuid
               filters:
                 $ref: '#/components/schemas/Filters'
         window_seconds:
@@ -1172,7 +1388,7 @@ components:
           date_to: '2026-11-29'
           steps:
             - {event: App Opened}
-            - {event: Product Viewed}
+            - {defined_event_id: 77777777-7777-4777-8777-000000000001}
             - {event: Order Created}
           window_seconds: 86400
           breakdown: null
@@ -1182,7 +1398,12 @@ components:
       required: [event, count, conversion_from_first, conversion_from_previous, median_seconds_from_previous]
       properties:
         event:
+          description: The event name, or the defined event's name.
           type: string
+        defined_event_id:
+          description: Present when the step is a defined event.
+          type: string
+          format: uuid
         count:
           type: integer
           minimum: 0
@@ -1232,9 +1453,9 @@ components:
         date_to:
           $ref: '#/components/schemas/QueryDate'
         start_event:
-          $ref: '#/components/schemas/EventName'
+          $ref: '#/components/schemas/EventRef'
         return_event:
-          $ref: '#/components/schemas/EventName'
+          $ref: '#/components/schemas/EventRef'
         period:
           type: string
           enum: [day, week]
@@ -1247,6 +1468,8 @@ components:
           $ref: '#/components/schemas/Filters'
       examples:
         - {date_from: '2026-11-02', date_to: '2026-11-29', start_event: Signed Up, return_event: App Opened, period: week, periods: 4, filters: []}
+        - {date_from: '2026-11-02', date_to: '2026-11-29', start_event: {defined_event_id: 77777777-7777-4777-8777-000000000001},
+           return_event: App Opened, period: day, periods: 8}
     RetentionResponse:
       type: object
       required: [cohorts]
@@ -1369,6 +1592,205 @@ components:
       examples:
         - events: []
           next_cursor: null
+    EventRef:
+      description: An event name, or an object naming an event or a defined event.
+      oneOf:
+        - $ref: '#/components/schemas/EventName'
+        - type: object
+          additionalProperties: false
+          required: [event]
+          properties:
+            event:
+              $ref: '#/components/schemas/EventName'
+        - type: object
+          additionalProperties: false
+          required: [defined_event_id]
+          properties:
+            defined_event_id:
+              type: string
+              format: uuid
+    RuleCondition:
+      type: object
+      additionalProperties: false
+      required: [field, op, value]
+      description: |
+        `eq` compares exactly; `contains` ignores case; `starts_with` and
+        `ends_with` are case-sensitive. NULL element columns compare as the
+        empty string.
+
+        `matches_selector` (only for `element_selector`) matches a Heap-style
+        selector pattern against the captured selector, for example
+        `[root]>LinearLayout:eq(0)>CardView:eq(2)#cvPickup`. The pattern is
+        segments separated by `>`; each segment is `[Class][:eq(n)][#entry]`
+        with at least one part, and omitted parts match anything. `…` (or
+        `...`) matches zero or more segments. The last segment must match the
+        tapped element and earlier ones its direct ancestors, in order. A
+        pattern starting with `[root]` must match from the window root;
+        otherwise it may start at any ancestor. Class and entry names may hold
+        letters, digits and `_ $ . : -`. Examples: `CardView#cvPickup`,
+        `LinearLayout>CardView:eq(2)`, `[root]>…>Button:eq(2)`,
+        `RecyclerView>…>#addToCart`. Regular expressions are not accepted.
+      properties:
+        field:
+          type: string
+          enum: [screen_name, element_selector, element_path_id, element_target_text, element_target_class,
+            element_target_res_id, event, type]
+        op:
+          type: string
+          enum: [eq, contains, starts_with, ends_with, matches_selector]
+        value:
+          type: string
+          minLength: 1
+          maxLength: 255
+    DefinedEventRule:
+      type: object
+      additionalProperties: false
+      required: [version, match, conditions]
+      description: |
+        Matches stored events of any type, resolved at query time (also for
+        events captured before the rule existed). `match` all needs every
+        condition, any at least one. Add `type eq autocapture` or `event eq
+        $tap` to limit a rule to taps.
+      properties:
+        version:
+          type: integer
+          const: 1
+        match:
+          type: string
+          enum: [any, all]
+        conditions:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items:
+            $ref: '#/components/schemas/RuleCondition'
+      examples:
+        - version: 1
+          match: all
+          conditions:
+            - {field: event, op: eq, value: $tap}
+            - {field: screen_name, op: eq, value: Home}
+            - {field: element_selector, op: matches_selector, value: 'CardView#cvPickup'}
+    DefinedEventInput:
+      type: object
+      required: [name, rule]
+      properties:
+        name:
+          description: Trimmed; 1 to 200 characters, unique per project ignoring case.
+          type: string
+          minLength: 1
+          maxLength: 200
+        description:
+          description: Trimmed; at most 1,000 characters.
+          type: string
+          maxLength: 1000
+        rule:
+          $ref: '#/components/schemas/DefinedEventRule'
+      examples:
+        - name: Pickup tapped
+          description: The pickup card on Home.
+          rule:
+            version: 1
+            match: all
+            conditions:
+              - {field: screen_name, op: eq, value: Home}
+              - {field: element_path_id, op: eq, value: home.pickup}
+    DefinedEvent:
+      type: object
+      required: [id, name, description, rule, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        description:
+          type: string
+        rule:
+          $ref: '#/components/schemas/DefinedEventRule'
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    DefinedEvents:
+      type: object
+      required: [defined_events]
+      properties:
+        defined_events:
+          type: array
+          maxItems: 1000
+          items:
+            $ref: '#/components/schemas/DefinedEvent'
+      examples:
+        - defined_events:
+            - id: 77777777-7777-4777-8777-000000000001
+              name: Pickup tapped
+              description: ''
+              rule:
+                version: 1
+                match: any
+                conditions:
+                  - {field: element_selector, op: matches_selector, value: '[root]>…>CardView#cvPickup'}
+              created_at: '2026-11-29T08:00:00Z'
+              updated_at: '2026-11-29T08:00:00Z'
+    DefinedEventPreviewRequest:
+      type: object
+      required: [rule]
+      properties:
+        rule:
+          $ref: '#/components/schemas/DefinedEventRule'
+    DefinedEventPreview:
+      type: object
+      required: [total, days, samples]
+      properties:
+        total:
+          type: integer
+          minimum: 0
+        days:
+          type: array
+          minItems: 30
+          maxItems: 30
+          items:
+            type: object
+            required: [date, count]
+            properties:
+              date:
+                $ref: '#/components/schemas/QueryDate'
+              count:
+                type: integer
+                minimum: 0
+        samples:
+          description: The newest matching events, at most 20.
+          type: array
+          maxItems: 20
+          items:
+            type: object
+            required: [event_id, event, type, timestamp, screen_name, selector, path_id, target_text, target_class, target_res_id]
+            properties:
+              event_id:
+                type: string
+                format: uuid
+              event:
+                type: string
+              type:
+                type: string
+              timestamp:
+                type: string
+                format: date-time
+              screen_name:
+                type: string
+              selector:
+                type: string
+              path_id:
+                $ref: '#/components/schemas/NullableString'
+              target_text:
+                $ref: '#/components/schemas/NullableString'
+              target_class:
+                type: string
+              target_res_id:
+                $ref: '#/components/schemas/NullableString'
     SavedReportInput:
       type: object
       required: [name, kind, query]
