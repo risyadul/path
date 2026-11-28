@@ -4,7 +4,7 @@ import PackageDescription
 
 let package = Package(
   name: "Path",
-  platforms: [.iOS(.v15)],
+  platforms: [.iOS(.v15), .macOS(.v12)],
   products: [
     .library(name: "PathCore", targets: ["PathCore"]),
     .library(name: "PathAutocapture", targets: ["PathAutocapture"]),
