@@ -30,6 +30,7 @@ final class EngineHarness: @unchecked Sendable {
   private let lock = NSLock()
   private var replies: [StubURLProtocol.Reply] = []
   private var recorded: [StubURLProtocol.Request] = []
+  private let availability: StorageAvailability
   /// Returned for `/v1/config` unless a test overrides it.
   var configReply = StubURLProtocol.Reply.json(404, "{}")
 
@@ -43,9 +44,14 @@ final class EngineHarness: @unchecked Sendable {
     self.directory = resolved
     ownsDirectory = directory == nil
     let clock = clock
+    let availability = StorageAvailability()
+    self.availability = availability
     engine = Engine(
       environment: EngineEnvironment(
-        storageDirectory: { resolved },
+        storageDirectory: {
+          guard availability.isAvailable else { throw CocoaError(.fileReadNoPermission) }
+          return resolved
+        },
         makeURLSession: { StubURLProtocol.session() },
         now: { clock.now },
         // The longest delay in range: the first retry waits exactly one second, so tests can
@@ -64,6 +70,12 @@ final class EngineHarness: @unchecked Sendable {
   deinit {
     StubURLProtocol.unregister(host: host, token: stubToken)
     if ownsDirectory { try? FileManager.default.removeItem(at: directory) }
+  }
+
+  /// While false, opening storage fails as it does on a device locked since boot.
+  var isStorageAvailable: Bool {
+    get { availability.isAvailable }
+    set { availability.isAvailable = newValue }
   }
 
   var endpoint: URL { URL(string: "https://\(host)/ingest")! }
@@ -117,6 +129,16 @@ final class EngineHarness: @unchecked Sendable {
       if request.url.path.hasSuffix("/v1/config") { return configReply }
       return replies.isEmpty ? .networkError : replies.removeFirst()
     }
+  }
+}
+
+private final class StorageAvailability: @unchecked Sendable {
+  private let lock = NSLock()
+  private var value = true
+
+  var isAvailable: Bool {
+    get { lock.withLock { value } }
+    set { lock.withLock { value = newValue } }
   }
 }
 

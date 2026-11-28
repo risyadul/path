@@ -106,6 +106,37 @@ struct EventStoreTests {
     #expect(values.isExcludedFromBackup == true)
   }
 
+  @Test func keepsTheDatabaseWhenItCannotBeOpenedForOtherReasons() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "path-locked-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = try StorageLocation.openStore(in: directory, limits: QueueLimits())
+    try store.append(payload(0), createdAt: start)
+    let file = directory.appendingPathComponent(StorageLocation.databaseName)
+    let manager = FileManager.default
+    // Unreadable, as when file protection locks it before first unlock.
+    try manager.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
+    defer { try? manager.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path) }
+
+    let error = #expect(throws: SQLiteError.self) {
+      try StorageLocation.openStore(in: directory, limits: QueueLimits())
+    }
+    #expect(error?.isCorruption == false)
+    try manager.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
+    let reopened = try StorageLocation.openStore(in: directory, limits: QueueLimits())
+    #expect(try reopened.allPayloads() == [payload(0)])
+    withExtendedLifetime(store) {}
+  }
+
+  @Test func classifiesCorruptionByPrimaryResultCode() {
+    #expect(SQLiteError(code: 11, operation: "step").isCorruption)
+    #expect(SQLiteError(code: 26, operation: "exec").isCorruption)
+    #expect(SQLiteError(code: 11 | (1 << 8), operation: "step").isCorruption)
+    #expect(!SQLiteError(code: 14, operation: "open").isCorruption)
+    #expect(!SQLiteError(code: 10, operation: "step").isCorruption)
+    #expect(!SQLiteError(code: 13, operation: "step").isCorruption)
+  }
+
   @Test func storesKeyValues() throws {
     let store = try makeStore()
     #expect(try store.value(forKey: "k") == nil)

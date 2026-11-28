@@ -6,6 +6,13 @@ package struct SQLiteError: Error, CustomStringConvertible {
   package let operation: String
 
   package var description: String { "SQLite \(operation) failed with code \(code)" }
+
+  /// The file is damaged or not a database (SQLITE_CORRUPT, SQLITE_NOTADB): reopening will not
+  /// help. Every other failure, such as a file locked by data protection, may be temporary.
+  package var isCorruption: Bool {
+    let primary = code & 0xFF
+    return primary == SQLITE_CORRUPT || primary == SQLITE_NOTADB
+  }
 }
 
 /// A minimal wrapper over the system SQLite library. Not thread-safe: the owner confines it to
@@ -17,7 +24,10 @@ package final class SQLiteDatabase {
   private var handle: OpaquePointer?
 
   package init(url: URL) throws {
-    let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX
+    var flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX
+    #if !os(macOS)
+      flags |= SQLITE_OPEN_FILEPROTECTION_COMPLETEUNTILFIRSTUSERAUTHENTICATION
+    #endif
     var connection: OpaquePointer?
     let code = sqlite3_open_v2(url.path, &connection, flags, nil)
     guard code == SQLITE_OK, let connection else {

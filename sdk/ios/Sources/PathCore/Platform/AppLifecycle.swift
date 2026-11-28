@@ -11,9 +11,11 @@ package final class AppLifecycle {
   private var tokens: [NSObjectProtocol] = []
 
   /// `onBackground` receives a completion to call once the background flush has finished.
+  /// `onProtectedDataAvailable` runs when the device is unlocked and protected files open.
   package init(
     onForeground: @escaping @Sendable () -> Void,
-    onBackground: @escaping @Sendable (_ done: @escaping @Sendable () -> Void) -> Void
+    onBackground: @escaping @Sendable (_ done: @escaping @Sendable () -> Void) -> Void,
+    onProtectedDataAvailable: @escaping @Sendable () -> Void = {}
   ) {
     #if canImport(UIKit) && !os(watchOS)
       let center = NotificationCenter.default
@@ -21,6 +23,11 @@ package final class AppLifecycle {
         center.addObserver(
           forName: UIApplication.didBecomeActiveNotification, object: nil, queue: nil
         ) { _ in onForeground() })
+      tokens.append(
+        center.addObserver(
+          forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil,
+          queue: nil
+        ) { _ in onProtectedDataAvailable() })
       tokens.append(
         center.addObserver(
           forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil

@@ -2,7 +2,7 @@ import Foundation
 
 extension Engine {
   func setUp(_ request: SetupRequest, at date: Date) throws {
-    guard configuration == nil else {
+    guard configuration == nil, deferredSetup == nil else {
       log.debug("Ignored a repeated Path.setup call")
       return
     }
@@ -16,9 +16,25 @@ extension Engine {
       log.fault("Path.setup ignored: the endpoint must be an http(s) URL")
       return
     }
+    deferredSetup = request
+    try openStorage(at: date)
+  }
 
-    let store = try StorageLocation.openStore(
-      in: environment.storageDirectory(), limits: environment.limits)
+  /// Finishes a validated setup once the store opens. Storage that cannot be opened yet, for
+  /// example before the first unlock after a reboot, defers setup to the next foreground or
+  /// protected-data notification; calls made meanwhile wait in memory and replay in order.
+  func openStorage(at date: Date) throws {
+    guard let request = deferredSetup else { return }
+    let store: EventStore
+    do {
+      store = try StorageLocation.openStore(
+        in: environment.storageDirectory(), limits: environment.limits)
+    } catch {
+      log.debug("Storage unavailable (\(type(of: error))); setup deferred")
+      startLifecycleObserver()
+      return
+    }
+    deferredSetup = nil
     self.store = store
     configuration = request
     if let saved = try store.value(forKey: Self.stateKey),
@@ -35,6 +51,7 @@ extension Engine {
         screen: request.screen ?? .unknown, networkType: NetworkMonitor.unknownType))
     let expired = try store.purgeExpired(now: date)
     log.debug("Set up with \(store.count) queued events (\(expired) expired)")
+    try replayDeferredCommands(store: store)
     applyCachedConfig()
     startObservers()
     updateFlushTimer()
@@ -44,21 +61,51 @@ extension Engine {
     }
   }
 
+  /// Holds a call made while setup waits for storage. Lifecycle calls act immediately instead.
+  func deferWhileStorageIsUnavailable(_ command: Command, at date: Date) throws {
+    switch command {
+    case .foreground, .protectedDataAvailable:
+      if case .foreground = command { isActive = true }
+      try openStorage(at: date)
+    case .background(let done):
+      isActive = false
+      done()
+    default:
+      guard deferredCommands.count < Self.maxPendingCommands else {
+        log.debug("Dropped a call made while storage was unavailable")
+        return
+      }
+      deferredCommands.append((command, date))
+    }
+  }
+
+  private func replayDeferredCommands(store: EventStore) throws {
+    let commands = deferredCommands
+    deferredCommands = []
+    for (command, date) in commands {
+      try handleConfigured(command, store: store, at: date)
+    }
+  }
+
   private func startObservers() {
     if environment.monitorsNetwork {
       networkMonitor = NetworkMonitor(queue: queue) { [weak self] type, isSatisfied in
         self?.networkChanged(type: type, isSatisfied: isSatisfied)
       }
     }
-    if environment.observesLifecycle {
-      lifecycle = AppLifecycle(
-        onForeground: { [weak self] in self?.submit(.foreground) },
-        onBackground: { [weak self] done in
-          guard let self else { return done() }
-          self.submit(.background(done: done))
-        }
-      )
-    }
+    startLifecycleObserver()
+  }
+
+  private func startLifecycleObserver() {
+    guard environment.observesLifecycle, lifecycle == nil else { return }
+    lifecycle = AppLifecycle(
+      onForeground: { [weak self] in self?.submit(.foreground) },
+      onBackground: { [weak self] done in
+        guard let self else { return done() }
+        self.submit(.background(done: done))
+      },
+      onProtectedDataAvailable: { [weak self] in self?.submit(.protectedDataAvailable) }
+    )
   }
 
   func networkChanged(type: String, isSatisfied: Bool) {

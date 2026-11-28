@@ -23,6 +23,9 @@ package final class Engine: @unchecked Sendable {
   // MARK: Queue-confined state
 
   var configuration: SetupRequest?
+  /// A validated setup waiting for storage to become readable.
+  var deferredSetup: SetupRequest?
+  var deferredCommands: [(Command, Date)] = []
   var store: EventStore?
   var state = PathState.fresh(at: Date(timeIntervalSince1970: 0))
   /// Replaced in `setUp`; the placeholder keeps `init` cheap on the caller's thread.
@@ -104,9 +107,13 @@ package final class Engine: @unchecked Sendable {
       return try setUp(request, at: date)
     }
     if case .screenMetrics(let metrics) = command {
+      deferredSetup?.screen = metrics
       builder.context.screen = .init(
         width: metrics.width, height: metrics.height, density: metrics.density)
       return
+    }
+    if deferredSetup != nil {
+      return try deferWhileStorageIsUnavailable(command, at: date)
     }
     guard let store else {
       if case .background(let done) = command { done() }
@@ -116,9 +123,9 @@ package final class Engine: @unchecked Sendable {
     try handleConfigured(command, store: store, at: date)
   }
 
-  private func handleConfigured(_ command: Command, store: EventStore, at date: Date) throws {
+  func handleConfigured(_ command: Command, store: EventStore, at date: Date) throws {
     switch command {
-    case .setup, .screenMetrics:
+    case .setup, .screenMetrics, .protectedDataAvailable:
       break
     case .track(let name, let properties):
       guard isCapturing else { return }

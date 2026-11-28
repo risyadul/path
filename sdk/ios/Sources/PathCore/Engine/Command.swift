@@ -15,6 +15,8 @@ package enum Command: Sendable {
   case optOut
   case flush
   case foreground
+  /// The device was unlocked, so files protected until first unlock can be opened.
+  case protectedDataAvailable
   case background(done: @Sendable () -> Void)
 
   /// High-volume calls may be dropped when the queue is saturated; control calls never are,
