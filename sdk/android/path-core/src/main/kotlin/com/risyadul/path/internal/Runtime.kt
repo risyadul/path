@@ -56,7 +56,7 @@ internal class Runtime(
     private fun boot() {
         val clock = System::currentTimeMillis
         val database = PathDatabase(context)
-        val network = NetworkMonitor(context) { submit(Command.NetworkAvailable) }
+        val network = NetworkMonitor(context, onAvailable = { submit(Command.NetworkAvailable) })
         val android = AndroidContext(context, network)
         val device = android.deviceInfo()
         val uuid = Uuid7()

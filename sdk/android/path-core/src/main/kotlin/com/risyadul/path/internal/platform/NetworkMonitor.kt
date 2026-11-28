@@ -12,11 +12,14 @@ import com.risyadul.path.internal.PathLog
 
 /**
  * Tracks connectivity for event context and calls [onAvailable] when a network becomes usable.
- * Callbacks run on the platform's connectivity thread and only update volatile fields.
+ * Callbacks run on the platform's connectivity thread and only update volatile fields from the
+ * values they are handed: the network type comes from the callback's [NetworkCapabilities] and
+ * the carrier name (a binder call) is read only when a network becomes available.
  */
 internal class NetworkMonitor(
     private val context: Context,
     private val onAvailable: () -> Unit,
+    private val readCarrier: () -> String = { carrierOf(context) },
 ) {
     @Volatile
     var type: String = TYPE_UNKNOWN
@@ -30,31 +33,51 @@ internal class NetworkMonitor(
     var isConnected: Boolean = true
         private set
 
-    private val callback =
+    @Volatile
+    private var current: Network? = null
+
+    val callback =
         object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 KillSwitch.guard {
-                    refresh()
+                    current = network
+                    isConnected = true
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+                        // Before API 26 onCapabilitiesChanged is not guaranteed to follow.
+                        type = typeOf(connectivity()?.getNetworkCapabilities(network))
+                    }
+                    carrier = readCarrier()
                     onAvailable()
                 }
             }
 
             override fun onLost(network: Network) {
-                KillSwitch.guard { refresh() }
+                KillSwitch.guard {
+                    if (network != current) return@guard
+                    current = null
+                    isConnected = false
+                    type = TYPE_NONE
+                }
             }
 
             override fun onCapabilitiesChanged(
                 network: Network,
                 capabilities: NetworkCapabilities,
             ) {
-                KillSwitch.guard { refresh() }
+                KillSwitch.guard {
+                    if (current == null || network == current) type = typeOf(capabilities)
+                }
             }
         }
 
-    /** Registers the callback; a device that refuses registration keeps the last known state. */
+    /** Reads the current state once, then registers the callback. Worker thread only. */
     fun start() {
         val manager = connectivity() ?: return
-        refresh()
+        val network = manager.activeNetwork
+        current = network
+        isConnected = network != null
+        type = if (network == null) TYPE_NONE else typeOf(manager.getNetworkCapabilities(network))
+        carrier = readCarrier()
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 manager.registerDefaultNetworkCallback(callback)
@@ -62,9 +85,8 @@ internal class NetworkMonitor(
                 val request =
                     NetworkRequest
                         .Builder()
-                        .addCapability(
-                            NetworkCapabilities.NET_CAPABILITY_INTERNET,
-                        ).build()
+                        .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                        .build()
                 manager.registerNetworkCallback(request, callback)
             }
         } catch (failure: SecurityException) {
@@ -78,30 +100,33 @@ internal class NetworkMonitor(
         }
     }
 
-    private fun refresh() {
-        val manager = connectivity() ?: return
-        val network = manager.activeNetwork
-        val capabilities = network?.let(manager::getNetworkCapabilities)
-        isConnected = network != null
-        type =
-            when {
-                network == null -> TYPE_NONE
-                capabilities == null -> TYPE_UNKNOWN
-                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
-                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
-                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
-                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "vpn"
-                else -> TYPE_UNKNOWN
-            }
-        val telephony = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
-        carrier = telephony?.networkOperatorName.orEmpty()
+    /** Unregisters the callback; harmless when it was never registered. */
+    fun stop() {
+        try {
+            connectivity()?.unregisterNetworkCallback(callback)
+        } catch (_: IllegalArgumentException) {
+            // Not registered.
+        }
     }
 
     private fun connectivity(): ConnectivityManager? =
         context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
 
-    private companion object {
-        const val TYPE_UNKNOWN = "unknown"
-        const val TYPE_NONE = "none"
+    companion object {
+        private const val TYPE_UNKNOWN = "unknown"
+        private const val TYPE_NONE = "none"
+
+        /** `context.network.type`: wifi, cellular, ethernet, other (VPN, Bluetooth…) or unknown. */
+        fun typeOf(capabilities: NetworkCapabilities?): String =
+            when {
+                capabilities == null -> TYPE_UNKNOWN
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
+                else -> "other"
+            }
+
+        private fun carrierOf(context: Context): String =
+            (context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager)?.networkOperatorName.orEmpty()
     }
 }
