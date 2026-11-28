@@ -30,7 +30,8 @@ public enum Path {
     Engine.shared.submit(.track(event, properties: properties))
   }
 
-  /// Records a screen view and makes `name` the screen context of later events.
+  /// Records a screen view and makes `name` the screen context of later events. While opted
+  /// out or disabled by remote config, only the screen context is updated.
   public static func screen(_ name: String, properties: [String: String] = [:]) {
     Engine.shared.submit(.screen(name, properties: properties))
   }

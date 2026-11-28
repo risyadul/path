@@ -36,6 +36,15 @@ package struct EventBuilder {
     return build(.screen, name: name, properties: merged(properties, state), at: date, &state)
   }
 
+  /// Makes `name` the current screen without recording an event or touching the session, for
+  /// `screen()` calls while nothing is recorded. Returns false for an empty name.
+  package func enterScreen(_ name: String, state: inout PathState) -> Bool {
+    let name = Truncation.string(name)
+    guard !name.isEmpty else { return false }
+    state.screen.enter(name)
+    return true
+  }
+
   /// Sets the user ID; returns the `$identify` event, or nil when the ID is empty or when it
   /// repeats the current user without traits. Identifying a different user than the current one
   /// first resets the identity (keeping consent), so the previous user's anonymous history is

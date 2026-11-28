@@ -152,7 +152,11 @@ package final class Engine: @unchecked Sendable {
       guard isCapturing else { return }
       try enqueue(builder.track(name, properties: properties, at: date, state: &state), at: date)
     case .screen(let name, let properties):
-      guard isCapturing else { return }
+      guard isCapturing else {
+        // Later events still carry the right screen once capture resumes.
+        if builder.enterScreen(name, state: &state) { try saveState() }
+        return
+      }
       try enqueue(builder.screen(name, properties: properties, at: date, state: &state), at: date)
     case .autocapture(let properties, let element):
       guard isCapturing, let element = element() else { return }
