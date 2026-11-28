@@ -1,4 +1,5 @@
 import type { InsightsRequest } from "@/lib/api/analysis"
+import { refBody } from "../pickers/event-ref"
 import { effectiveGranularity, resolveRange } from "../query/date-range"
 import type { InsightsSearch } from "./insights-search"
 
@@ -14,10 +15,10 @@ export function buildInsightsRequest(
     date_from: range.from,
     date_to: range.to,
     granularity: effectiveGranularity(search, range),
-    series: series.map(({ event, measure, filters }) => ({
-      event,
-      measure,
-      filters: filters ?? [],
+    series: series.map((item) => ({
+      ...refBody(item),
+      measure: item.measure,
+      filters: item.filters ?? [],
     })),
     breakdown: search.breakdown ?? null,
     filters: search.filters ?? [],

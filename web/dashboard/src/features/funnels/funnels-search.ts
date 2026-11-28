@@ -1,10 +1,10 @@
 import type { Filter, PropertyRef } from "@/lib/api/analysis"
 import * as z from "zod/mini"
+import { eventRefShape, refOf, type EventRef } from "../pickers/event-ref"
 import {
   filterSchema,
   listOf,
   MAX_FILTERS,
-  nameSchema,
   normalizeShared,
   optionalRef,
   sharedQueryShape,
@@ -17,13 +17,22 @@ export const DEFAULT_WINDOW_SECONDS = 86_400
 export const MIN_WINDOW_SECONDS = 60
 export const MAX_WINDOW_SECONDS = 90 * 86_400
 
-export type StepQuery = { event: string; filters?: Filter[] }
+export type StepQuery = EventRef & { filters?: Filter[] }
 
 const stepSchema = z.pipe(
-  z.object({ event: nameSchema, filters: listOf(filterSchema, MAX_FILTERS) }),
-  z.transform(({ event, filters }): StepQuery =>
-    filters ? { event, filters } : { event },
-  ),
+  z.object({ ...eventRefShape, filters: listOf(filterSchema, MAX_FILTERS) }),
+  z.transform((item, ctx): StepQuery => {
+    const ref = refOf(item)
+    if (!ref) {
+      ctx.issues.push({
+        code: "custom",
+        message: "event or defined",
+        input: item,
+      })
+      return { event: "" }
+    }
+    return item.filters ? { ...ref, filters: item.filters } : ref
+  }),
 )
 
 export type FunnelsSearch = SharedQuery & {

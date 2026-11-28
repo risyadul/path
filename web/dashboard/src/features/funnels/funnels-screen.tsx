@@ -9,6 +9,7 @@ import {
 } from "@/features/analysis/analysis-page"
 import { propertyLabel } from "@/features/pickers/property-label"
 import { BreakdownPicker } from "@/features/pickers/property-picker"
+import { rawEventOf } from "@/features/pickers/event-ref"
 import { todayUtc } from "@/features/query/date-range"
 import { QueryBar } from "@/features/query/query-bar"
 import { SavedReports } from "@/features/reports/saved-reports"
@@ -206,7 +207,7 @@ export function FunnelsScreen({
           <BuilderSection index={3} title="Breakdown">
             <BreakdownPicker
               projectId={projectId}
-              event={steps[0]?.event}
+              event={rawEventOf(steps[0])}
               value={search.breakdown}
               onChange={(breakdown) => {
                 change({ breakdown })

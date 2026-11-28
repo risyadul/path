@@ -1,9 +1,9 @@
 import type { Filter, Measure, PropertyRef } from "@/lib/api/analysis"
 import * as z from "zod/mini"
+import { eventRefShape, refOf, type EventRef } from "../pickers/event-ref"
 import {
   listOf,
   MAX_FILTERS,
-  nameSchema,
   normalizeShared,
   optionalRef,
   sharedQueryShape,
@@ -16,23 +16,32 @@ export const MEASURES = ["total", "uniques", "per_user"] as const
 export const CHART_TYPES = ["line", "bar"] as const
 export type ChartType = (typeof CHART_TYPES)[number]
 
-export type SeriesQuery = {
-  event: string
+export type SeriesQuery = EventRef & {
   measure: Measure
   filters?: Filter[]
 }
 
 const seriesSchema = z.pipe(
   z.object({
-    event: nameSchema,
+    ...eventRefShape,
     measure: z.catch(z.optional(z.enum(MEASURES)), undefined),
     filters: listOf(filterSchema, MAX_FILTERS),
   }),
-  z.transform(({ event, measure, filters }): SeriesQuery =>
-    filters
-      ? { event, measure: measure ?? "total", filters }
-      : { event, measure: measure ?? "total" },
-  ),
+  z.transform((item, ctx): SeriesQuery => {
+    const ref = refOf(item)
+    if (!ref) {
+      ctx.issues.push({
+        code: "custom",
+        message: "event or defined",
+        input: item,
+      })
+      return { event: "", measure: "total" }
+    }
+    const measure = item.measure ?? "total"
+    return item.filters
+      ? { ...ref, measure, filters: item.filters }
+      : { ...ref, measure }
+  }),
 )
 
 export type InsightsSearch = SharedQuery & {

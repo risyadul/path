@@ -102,13 +102,9 @@ describe("shared query URL state", () => {
         { kind: "property", key: "plan", op: "like", value: "pro" },
       ],
     })
-    expect(parsed.series?.map(({ event }) => event)).toEqual([
-      "A",
-      "B",
-      "C",
-      "D",
-      "E",
-    ])
+    expect(
+      parsed.series?.map((item) => ("event" in item ? item.event : null)),
+    ).toEqual(["A", "B", "C", "D", "E"])
     expect(parsed.series?.[1]?.measure).toBe("total")
     // A missing value is an empty match, not a dropped filter.
     expect(parsed.filters).toEqual([

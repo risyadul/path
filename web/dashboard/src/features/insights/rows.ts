@@ -55,10 +55,13 @@ export function buildRows(
   const letterOf = (series: InsightsSeries) => {
     for (let index = pointer; index < requested.length; index += 1) {
       const candidate = requested[index]
-      if (
-        candidate?.event === series.event &&
-        candidate.measure === series.measure
-      ) {
+      const sameEvent =
+        candidate !== undefined &&
+        ("defined" in candidate
+          ? candidate.defined === series.defined_event_id
+          : series.defined_event_id === undefined &&
+            candidate.event === series.event)
+      if (sameEvent && candidate.measure === series.measure) {
         pointer = index
         return SERIES_LETTERS[index] ?? "?"
       }

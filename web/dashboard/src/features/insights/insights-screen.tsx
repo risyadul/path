@@ -8,6 +8,12 @@ import {
   useRunShortcut,
 } from "@/features/analysis/analysis-page"
 import { EventPicker } from "@/features/pickers/event-picker"
+import {
+  rawEventOf,
+  refKey,
+  withRef,
+  type EventRef,
+} from "@/features/pickers/event-ref"
 import { BreakdownPicker } from "@/features/pickers/property-picker"
 import { FilterBar } from "@/features/query/filter-bar"
 import { dropEmptyFilters } from "@/features/query/query-search"
@@ -48,13 +54,19 @@ function SeriesEditor({
   series: readonly SeriesQuery[]
   onChange: (series: SeriesQuery[]) => void
 }) {
-  const update = (index: number, patch: Partial<SeriesQuery>) => {
+  const update = (
+    index: number,
+    patch: Partial<Omit<SeriesQuery, "event" | "defined">>,
+  ) => {
     onChange(
       series.map((item, i) => {
         if (i !== index) return item
         return dropEmptyFilters({ ...item, ...patch })
       }),
     )
+  }
+  const replaceRef = (index: number, ref: EventRef) => {
+    onChange(series.map((item, i) => (i === index ? withRef(item, ref) : item)))
   }
 
   return (
@@ -65,7 +77,7 @@ function SeriesEditor({
             const letter = SERIES_LETTERS[index] ?? "?"
             return (
               <li
-                key={`${letter}:${item.event}`}
+                key={`${letter}:${refKey(item)}`}
                 className="grid grid-cols-[1.25rem_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1.5"
               >
                 <span
@@ -77,9 +89,9 @@ function SeriesEditor({
                 <EventPicker
                   projectId={projectId}
                   label={`Series ${letter} event`}
-                  value={item.event}
-                  onChange={(event) => {
-                    update(index, { event })
+                  value={item}
+                  onChange={(ref) => {
+                    replaceRef(index, ref)
                   }}
                 />
                 <Button
@@ -110,7 +122,7 @@ function SeriesEditor({
                 <FilterBar
                   className="col-start-2"
                   projectId={projectId}
-                  event={item.event}
+                  event={rawEventOf(item)}
                   scope={`series ${letter}`}
                   addLabel="Filter"
                   filters={item.filters ?? []}
@@ -133,8 +145,8 @@ function SeriesEditor({
               ? undefined
               : "h-7 w-auto justify-self-start border-dashed border-rule-strong bg-transparent text-xs text-text-muted"
           }
-          onChange={(event) => {
-            onChange([...series, { event, measure: "total" }])
+          onChange={(ref) => {
+            onChange([...series, { ...ref, measure: "total" }])
           }}
         >
           {series.length === 0 ? (

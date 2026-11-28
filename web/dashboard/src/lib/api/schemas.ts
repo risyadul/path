@@ -104,7 +104,12 @@ export function parseEach<T>(
   })
 }
 
-export const projectSchema = z.looseObject({ id: z.string(), name: z.string() })
+export const projectSchema = z.looseObject({
+  id: z.string(),
+  name: z.string(),
+  /** owner, admin, editor or viewer; older servers omit it. */
+  role: z.optional(z.string()),
+})
 export type Project = z.infer<typeof projectSchema>
 
 export const meSchema = z.looseObject({

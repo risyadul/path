@@ -25,6 +25,9 @@ export type PropertyRef = { kind: PropertyKind; key: string }
 
 export type Filter = PropertyRef & { op: FilterOp; value?: string }
 
+/** A stored event name or a defined event, as the query API takes them. */
+export type ApiEventRef = { event: string } | { defined_event_id: string }
+
 export type Granularity = "hour" | "day" | "week"
 export type Measure = "total" | "uniques" | "per_user"
 
@@ -32,7 +35,7 @@ export type InsightsRequest = {
   date_from: string
   date_to: string
   granularity: Granularity
-  series: { event: string; measure: Measure; filters: Filter[] }[]
+  series: (ApiEventRef & { measure: Measure; filters: Filter[] })[]
   breakdown: PropertyRef | null
   filters: Filter[]
   compare: boolean
@@ -41,7 +44,7 @@ export type InsightsRequest = {
 export type FunnelRequest = {
   date_from: string
   date_to: string
-  steps: { event: string; filters: Filter[] }[]
+  steps: (ApiEventRef & { filters: Filter[] })[]
   window_seconds: number
   breakdown: PropertyRef | null
   filters: Filter[]
@@ -50,8 +53,8 @@ export type FunnelRequest = {
 export type RetentionRequest = {
   date_from: string
   date_to: string
-  start_event: string
-  return_event: string
+  start_event: string | { defined_event_id: string }
+  return_event: string | { defined_event_id: string }
   period: "day" | "week"
   periods: number
   filters: Filter[]
@@ -78,6 +81,9 @@ function postJson<T>(
 const eventNameSchema = z.looseObject({
   event: z.string(),
   type: z.optional(z.nullable(z.string())),
+  /** "defined" for defined events; older servers omit it. */
+  kind: z.optional(z.string()),
+  defined_event_id: z.optional(z.string()),
   count_30d: z.optional(z.nullable(z.number())),
   last_seen: z.optional(z.nullable(z.string())),
 })
@@ -87,9 +93,20 @@ const eventNamesSchema = z.looseObject({ names: z.array(eventNameSchema) })
 
 export function fetchEventNames(
   projectId: string,
-  { search, signal }: { search: string; signal?: AbortSignal },
+  {
+    search,
+    signal,
+    kind,
+    limit = 50,
+  }: {
+    search: string
+    signal?: AbortSignal
+    kind?: "event" | "defined"
+    limit?: number
+  },
 ): Promise<EventName[]> {
-  const params = new URLSearchParams({ search, limit: "50" })
+  const params = new URLSearchParams({ search, limit: String(limit) })
+  if (kind) params.set("kind", kind)
   return apiRequest(`${projectPath(projectId)}/event-names?${params}`, {
     signal,
     decode: (body) => eventNamesSchema.parse(body).names,
@@ -127,6 +144,7 @@ const pointSchema = z.looseObject({ t: z.string(), v: z.number() })
 const insightsSeriesSchema = z.looseObject({
   label: z.string(),
   event: z.string(),
+  defined_event_id: z.optional(z.string()),
   measure: z.string(),
   breakdown_value: z.optional(z.nullable(z.string())),
   total: z.number(),

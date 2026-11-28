@@ -1,4 +1,5 @@
 import * as z from "zod/mini"
+import { definedIdSchema, type EventRef } from "../pickers/event-ref"
 import {
   nameSchema,
   normalizeShared,
@@ -16,14 +17,34 @@ export const PERIOD_COUNTS: Record<RetentionPeriod, readonly number[]> = {
 }
 export const MAX_PERIODS = 31
 
+/** A retention event in the URL: a stored name, or `{"defined":"<uuid>"}`. */
+export type RetentionEvent = string | { defined: string }
+
 export type RetentionSearch = SharedQuery & {
-  start?: string
-  return?: string
+  start?: RetentionEvent
+  return?: RetentionEvent
   period?: RetentionPeriod
   periods?: number
 }
 
-const optionalName = z.catch(z.optional(nameSchema), undefined)
+const optionalName = z.catch(
+  z.optional(
+    z.union([
+      nameSchema,
+      z.pipe(
+        z.object({ defined: definedIdSchema }),
+        z.transform(({ defined }) => ({ defined: defined.toLowerCase() })),
+      ),
+    ]),
+  ),
+  undefined,
+)
+
+export const retentionRef = (value: RetentionEvent): EventRef =>
+  typeof value === "string" ? { event: value } : value
+
+export const retentionValue = (ref: EventRef): RetentionEvent =>
+  "defined" in ref ? { defined: ref.defined } : ref.event
 
 const schema = z.object({
   ...sharedQueryShape,

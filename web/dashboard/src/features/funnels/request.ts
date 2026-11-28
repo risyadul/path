@@ -1,4 +1,5 @@
 import type { FunnelRequest } from "@/lib/api/analysis"
+import { refBody } from "../pickers/event-ref"
 import { resolveRange } from "../query/date-range"
 import {
   DEFAULT_WINDOW_SECONDS,
@@ -17,9 +18,9 @@ export function buildFunnelRequest(
   return {
     date_from: range.from,
     date_to: range.to,
-    steps: steps.map(({ event, filters }) => ({
-      event,
-      filters: filters ?? [],
+    steps: steps.map((step) => ({
+      ...refBody(step),
+      filters: step.filters ?? [],
     })),
     window_seconds: search.window ?? DEFAULT_WINDOW_SECONDS,
     breakdown: search.breakdown ?? null,

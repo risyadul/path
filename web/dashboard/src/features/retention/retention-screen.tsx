@@ -8,7 +8,11 @@ import {
   ResultsMessage,
   useRunShortcut,
 } from "@/features/analysis/analysis-page"
-import { EventPicker } from "@/features/pickers/event-picker"
+import {
+  EventPicker,
+  useDefinedEventNames,
+} from "@/features/pickers/event-picker"
+import { refLabel } from "@/features/pickers/event-ref"
 import { todayUtc } from "@/features/query/date-range"
 import { QueryBar } from "@/features/query/query-bar"
 import { SavedReports } from "@/features/reports/saved-reports"
@@ -20,6 +24,8 @@ import { buildRetentionRequest } from "./request"
 import {
   PERIOD_COUNTS,
   periodsOf,
+  retentionRef,
+  retentionValue,
   validateRetentionSearch,
   type RetentionPeriod,
   type RetentionSearch,
@@ -50,6 +56,11 @@ export function RetentionScreen({
   const { refetch } = result
   useRunShortcut(useCallback(() => void refetch(), [refetch]))
 
+  const definedNames = useDefinedEventNames(projectId)
+  const startRef =
+    search.start === undefined ? null : retentionRef(search.start)
+  const returnRef =
+    search.return === undefined ? null : retentionRef(search.return)
   const period: RetentionPeriod = search.period ?? "day"
   const periods = periodsOf(search)
   const change = (patch: Partial<RetentionSearch>) => {
@@ -88,9 +99,9 @@ export function RetentionScreen({
             <EventPicker
               projectId={projectId}
               label="Start event"
-              value={search.start ?? null}
-              onChange={(start) => {
-                change({ start })
+              value={startRef}
+              onChange={(ref) => {
+                change({ start: retentionValue(ref) })
               }}
             />
             <p className="mt-2 text-xs text-text-muted">
@@ -101,9 +112,9 @@ export function RetentionScreen({
             <EventPicker
               projectId={projectId}
               label="Return event"
-              value={search.return ?? null}
-              onChange={(value) => {
-                change({ return: value })
+              value={returnRef}
+              onChange={(ref) => {
+                change({ return: retentionValue(ref) })
               }}
             />
             {search.start && !search.return ? (
@@ -175,11 +186,11 @@ export function RetentionScreen({
                   <p className="text-xs text-text-muted">
                     Percent of each cohort that did{" "}
                     <span className="font-mono text-text">
-                      {request.return_event}
+                      {returnRef ? refLabel(returnRef, definedNames) : ""}
                     </span>{" "}
                     in each {period} after first doing{" "}
                     <span className="font-mono text-text">
-                      {request.start_event}
+                      {startRef ? refLabel(startRef, definedNames) : ""}
                     </span>
                     .
                   </p>

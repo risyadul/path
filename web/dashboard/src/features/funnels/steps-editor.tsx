@@ -1,5 +1,14 @@
 import { Button } from "@/components/ui/button"
-import { EventPicker } from "@/features/pickers/event-picker"
+import {
+  EventPicker,
+  useDefinedEventNames,
+} from "@/features/pickers/event-picker"
+import {
+  rawEventOf,
+  refKey,
+  refLabel,
+  withRef,
+} from "@/features/pickers/event-ref"
 import { FilterBar } from "@/features/query/filter-bar"
 import { dropEmptyFilters } from "@/features/query/query-search"
 import { ArrowDownIcon, ArrowUpIcon, PlusIcon, XIcon } from "lucide-react"
@@ -36,6 +45,7 @@ export function StepsEditor({
 }) {
   const listRef = useRef<HTMLOListElement>(null)
   const [announcement, setAnnouncement] = useState("")
+  const definedNames = useDefinedEventNames(projectId)
 
   const move = (from: number, to: number, focusSelector?: string) => {
     if (to < 0 || to >= steps.length) return
@@ -43,7 +53,7 @@ export function StepsEditor({
     onChange(moveItem(steps, from, to))
     if (moved) {
       setAnnouncement(
-        `Moved ${moved.event} to step ${String(to + 1)} of ${String(steps.length)}`,
+        `Moved ${refLabel(moved, definedNames)} to step ${String(to + 1)} of ${String(steps.length)}`,
       )
     }
     requestAnimationFrame(() => {
@@ -101,7 +111,7 @@ export function StepsEditor({
             // Alt+↑/↓ is a shortcut for the focusable controls inside the step.
             // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
             <li
-              key={`${String(index)}:${step.event}`}
+              key={`${String(index)}:${refKey(step)}`}
               data-step-index={index}
               onKeyDown={(event) => {
                 onRowKeyDown(event, index)
@@ -124,9 +134,13 @@ export function StepsEditor({
                 <EventPicker
                   projectId={projectId}
                   label={`Step ${String(index + 1)} event`}
-                  value={step.event}
-                  onChange={(event) => {
-                    update(index, { event })
+                  value={step}
+                  onChange={(ref) => {
+                    onChange(
+                      steps.map((item, i) =>
+                        i === index ? withRef(item, ref) : item,
+                      ),
+                    )
                   }}
                 />
               </span>
@@ -165,7 +179,7 @@ export function StepsEditor({
                   onClick={() => {
                     onChange(steps.filter((_, i) => i !== index))
                     setAnnouncement(
-                      `Removed step ${String(index + 1)}, ${step.event}`,
+                      `Removed step ${String(index + 1)}, ${refLabel(step, definedNames)}`,
                     )
                   }}
                 >
@@ -175,7 +189,7 @@ export function StepsEditor({
               <FilterBar
                 className="col-start-2"
                 projectId={projectId}
-                event={step.event}
+                event={rawEventOf(step)}
                 scope={`step ${String(index + 1)}`}
                 addLabel="Filter"
                 filters={step.filters ?? []}
@@ -197,8 +211,8 @@ export function StepsEditor({
               ? undefined
               : "h-7 w-auto justify-self-start border-dashed border-rule-strong bg-transparent text-xs text-text-muted"
           }
-          onChange={(event) => {
-            onChange([...steps, { event }])
+          onChange={(ref) => {
+            onChange([...steps, ref])
           }}
         >
           {steps.length < MIN_STEPS ? (
