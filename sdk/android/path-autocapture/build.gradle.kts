@@ -5,6 +5,7 @@ plugins {
 
 android {
     namespace = "com.risyadul.path.autocapture"
+    defaultConfig.testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     testOptions.unitTests.isIncludeAndroidResources = true
     testOptions.unitTests.all { test ->
         test.systemProperty("path.specDir", rootProject.file("../../spec").absolutePath)
@@ -24,4 +25,6 @@ dependencies {
     testImplementation(libs.okhttp)
     testImplementation(libs.mockwebserver)
     testImplementation(libs.json.schema.validator)
+    androidTestImplementation(libs.androidx.junit)
+    androidTestImplementation(libs.androidx.runner)
 }
