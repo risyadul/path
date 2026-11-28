@@ -13,7 +13,11 @@ import (
 
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/risyadul/path/server/internal/clickhouse"
+	"github.com/risyadul/path/server/internal/password"
 )
+
+// Two concurrent argon2id checks at 19 MiB each fit the 256 MiB container.
+const passwordConcurrency = 2
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil)).With("service", "api")
@@ -36,12 +40,35 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	defer client.Close()
 
 	db := stdlib.OpenDB(*cfg.postgres)
-	db.SetMaxOpenConns(2)
+	db.SetMaxOpenConns(8)
+	db.SetMaxIdleConns(4)
+	db.SetConnMaxIdleTime(5 * time.Minute)
 	defer db.Close()
+
+	passwords, err := newPasswordChecker(passwordConcurrency, password.DefaultParams)
+	if err != nil {
+		return err
+	}
+	store := postgresStore{db: db}
+	if cfg.insecureCookies {
+		logger.Warn("session cookies are sent without the Secure attribute; use only for localhost development")
+	}
+	handler := newHandler(&api{
+		logger:       logger,
+		auth:         store,
+		projects:     store,
+		passwords:    passwords,
+		limiter:      newLoginLimiter(time.Now),
+		cookie:       cookieConfig{insecure: cfg.insecureCookies},
+		trustedProxy: cfg.trustedProxy,
+		now:          time.Now,
+		clickHouse:   client.Ping,
+		postgres:     db.PingContext,
+	})
 
 	server := &http.Server{
 		Addr:              cfg.address,
-		Handler:           newHandler(logger, client.Ping, db.PingContext),
+		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      20 * time.Second,

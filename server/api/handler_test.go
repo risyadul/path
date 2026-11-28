@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-func TestEndpoints(t *testing.T) {
+func TestHealthEndpoints(t *testing.T) {
 	unavailable := errors.New("database offline")
 	tests := []struct {
 		name       string
@@ -28,6 +28,7 @@ func TestEndpoints(t *testing.T) {
 		{"Postgres unavailable", "GET", "/readyz", nil, unavailable, 503, "not ready\n", []string{"clickhouse", "postgres"}},
 		{"wrong method", "POST", "/readyz", nil, nil, 405, "Method Not Allowed\n", nil},
 		{"unknown path", "GET", "/v1/config", nil, nil, 404, "404 page not found\n", nil},
+		{"unknown API path", "GET", "/api/v1/nope", nil, nil, 404, "{\"code\":\"not_found\",\"message\":\"Not found.\"}\n", nil},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -42,8 +43,11 @@ func TestEndpoints(t *testing.T) {
 				}
 			}
 
-			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-			handler := newHandler(logger, dependency("clickhouse", test.clickHouse), dependency("postgres", test.postgres))
+			handler := newHandler(&api{
+				logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
+				clickHouse: dependency("clickhouse", test.clickHouse),
+				postgres:   dependency("postgres", test.postgres),
+			})
 			recorder := httptest.NewRecorder()
 			handler.ServeHTTP(recorder, httptest.NewRequest(test.method, test.path, nil))
 			if recorder.Code != test.status || recorder.Body.String() != test.body || !slices.Equal(checks, test.checks) {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -18,6 +19,8 @@ type config struct {
 	clickHouseUser     string
 	clickHousePassword string
 	postgres           *pgx.ConnConfig
+	insecureCookies    bool
+	trustedProxy       netip.Addr
 }
 
 func loadConfig(getenv func(string) string) (config, error) {
@@ -41,13 +44,40 @@ func loadConfig(getenv func(string) string) (config, error) {
 		return config{}, err
 	}
 
+	insecureCookies, err := parseInsecureCookies(getenv("PATH_INSECURE_COOKIES"))
+	if err != nil {
+		return config{}, err
+	}
+	var trustedProxy netip.Addr
+	if value := getenv("PATH_CADDY_IP"); value != "" {
+		trustedProxy, err = netip.ParseAddr(value)
+		if err != nil || !trustedProxy.Is4() {
+			return config{}, fmt.Errorf("PATH_CADDY_IP must be an IPv4 address")
+		}
+	}
+
 	return config{
 		address:            ":" + port,
 		clickHouseURL:      clickHouseURL,
 		clickHouseUser:     user,
 		clickHousePassword: password,
 		postgres:           postgresConfig,
+		insecureCookies:    insecureCookies,
+		trustedProxy:       trustedProxy,
 	}, nil
+}
+
+// parseInsecureCookies accepts 1 to drop the Secure cookie attribute for
+// plain-HTTP localhost development. Production keeps the default.
+func parseInsecureCookies(value string) (bool, error) {
+	switch value {
+	case "", "0":
+		return false, nil
+	case "1":
+		return true, nil
+	default:
+		return false, fmt.Errorf("PATH_INSECURE_COOKIES must be 0 or 1")
+	}
 }
 
 func parsePort(value, fallback string) (string, error) {

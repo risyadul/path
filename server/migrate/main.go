@@ -31,6 +31,7 @@ type config struct {
 	postgres            *pgx.ConnConfig
 	postgresAPIPassword string
 	collector           collectorConfig
+	bootstrapAdmin      *bootstrapAdmin
 }
 
 func main() {
@@ -98,6 +99,10 @@ func loadConfig(args []string, getenv func(string) string) (config, error) {
 	if err != nil {
 		return config{}, err
 	}
+	bootstrap, err := loadBootstrapAdmin(getenv)
+	if err != nil {
+		return config{}, err
+	}
 	return config{
 		origin:              origin,
 		admin:               admin,
@@ -109,6 +114,7 @@ func loadConfig(args []string, getenv func(string) string) (config, error) {
 		postgres:            pgConfig,
 		postgresAPIPassword: apiPassword,
 		collector:           collector,
+		bootstrapAdmin:      bootstrap,
 	}, nil
 }
 
@@ -146,10 +152,14 @@ func run(ctx context.Context, cfg config) error {
 	if err := prepareClickHouseLedger(ctx, ch, chMigrations); err != nil {
 		return fmt.Errorf("ClickHouse: %w", err)
 	}
-	if err := migratePostgres(ctx, pg, cfg.postgresAPIPassword, pgMigrations); err != nil {
+	if err := migratePostgres(ctx, pg, cfg.postgresAPIPassword, cfg.bootstrapAdmin, pgMigrations); err != nil {
 		return fmt.Errorf("Postgres: %w", err)
 	}
 	if err := setupCollector(ctx, pg, cfg.collector); err != nil {
+		return fmt.Errorf("Postgres: %w", err)
+	}
+	// Run again after the bootstrap project exists so the admin owns it on the first run too.
+	if err := grantBootstrapAdmin(ctx, pg, cfg.bootstrapAdmin); err != nil {
 		return fmt.Errorf("Postgres: %w", err)
 	}
 	if err := migrateClickHouse(ctx, ch, chMigrations); err != nil {

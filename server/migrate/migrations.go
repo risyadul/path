@@ -95,7 +95,7 @@ func splitStatements(sql string) ([]string, error) {
 	return append(statements, statement), nil
 }
 
-func migratePostgres(ctx context.Context, conn *pgx.Conn, apiPassword string, migrations []migration) error {
+func migratePostgres(ctx context.Context, conn *pgx.Conn, apiPassword string, admin *bootstrapAdmin, migrations []migration) error {
 	tx, err := conn.Begin(ctx)
 	if err != nil {
 		return err
@@ -139,6 +139,9 @@ func migratePostgres(ctx context.Context, conn *pgx.Conn, apiPassword string, mi
 		appliedMigrations = append(appliedMigrations, m.name)
 	}
 	if _, err := tx.Exec(ctx, "ALTER TABLE public.path_schema_migrations ALTER COLUMN sha256 SET NOT NULL"); err != nil {
+		return err
+	}
+	if err := ensureBootstrapAdmin(ctx, tx, admin); err != nil {
 		return err
 	}
 	if err := provisionPostgresRole(ctx, tx, conn.Config().Database, apiPassword); err != nil {

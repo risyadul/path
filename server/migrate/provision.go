@@ -41,9 +41,12 @@ func provisionPostgresRole(ctx context.Context, tx pgx.Tx, database, password st
 		"REVOKE CREATE ON SCHEMA public FROM PUBLIC",
 		"REVOKE ALL ON SCHEMA public FROM path_api",
 		"REVOKE ALL ON ALL TABLES IN SCHEMA public FROM path_api",
+		// Dashboard auth and membership checks. The API never writes users,
+		// projects or members, and has no access to write keys.
+		"GRANT USAGE ON SCHEMA public TO path_api",
+		"GRANT SELECT ON users, projects, members TO path_api",
+		"GRANT SELECT, INSERT, UPDATE, DELETE ON sessions TO path_api",
 	}
-	// The API currently only checks connectivity. Grant table privileges when
-	// a query that needs them is added.
 	for _, query := range queries {
 		if _, err := tx.Exec(ctx, query); err != nil {
 			return err

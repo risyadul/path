@@ -24,6 +24,10 @@ func TestLoadConfig(t *testing.T) {
 		{"missing Postgres password", "POSTGRES_PASSWORD", "", "POSTGRES_PASSWORD"},
 		{"invalid Postgres port", "POSTGRES_PORT", "65536", "POSTGRES_PORT"},
 		{"invalid Postgres SSL mode", "POSTGRES_SSLMODE", "unknown", "invalid Postgres configuration"},
+		{"insecure cookies for localhost", "PATH_INSECURE_COOKIES", "1", ""},
+		{"invalid insecure cookie flag", "PATH_INSECURE_COOKIES", "yes", "PATH_INSECURE_COOKIES"},
+		{"trusted proxy", "PATH_CADDY_IP", "172.31.242.13", ""},
+		{"invalid trusted proxy", "PATH_CADDY_IP", "caddy", "PATH_CADDY_IP"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -55,6 +59,9 @@ func TestLoadConfig(t *testing.T) {
 			}
 			if (cfg.postgres.TLSConfig == nil) != (test.value == "disable") {
 				t.Fatal("unexpected Postgres TLS setting")
+			}
+			if cfg.insecureCookies != (test.key == "PATH_INSECURE_COOKIES") || cfg.trustedProxy.IsValid() != (test.key == "PATH_CADDY_IP") {
+				t.Fatal("unexpected cookie or proxy setting")
 			}
 		})
 	}

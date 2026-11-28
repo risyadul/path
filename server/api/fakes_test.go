@@ -1,0 +1,173 @@
+package main
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/risyadul/path/server/internal/password"
+)
+
+const (
+	testUserID    = "11111111-1111-4111-8111-111111111111"
+	testEmail     = "owner@example.com"
+	testPassword  = "correct horse battery staple"
+	testProjectID = "22222222-2222-4222-8222-222222222222"
+)
+
+var testHashParams = password.Params{MemoryKiB: 64, Passes: 1, Lanes: 1}
+
+type fakeAuthStore struct {
+	mu       sync.Mutex
+	hash     string
+	sessions map[string]session
+	extended int
+	failWith error
+}
+
+func (s *fakeAuthStore) UserCredentials(_ context.Context, email string) (user, string, error) {
+	if s.failWith != nil {
+		return user{}, "", s.failWith
+	}
+	if email != testEmail {
+		return user{}, "", errNotFound
+	}
+	return user{ID: testUserID, Email: testEmail}, s.hash, nil
+}
+
+func (s *fakeAuthStore) CreateSession(_ context.Context, tokenHash []byte, userID string, expiresAt time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sessions[string(tokenHash)] = session{user: user{ID: userID, Email: testEmail}, expiresAt: expiresAt, lastSeenAt: expiresAt.Add(-sessionLifetime)}
+	return nil
+}
+
+func (s *fakeAuthStore) LookupSession(_ context.Context, tokenHash []byte) (session, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	found, ok := s.sessions[string(tokenHash)]
+	if !ok {
+		return session{}, errNotFound
+	}
+	return found, nil
+}
+
+func (s *fakeAuthStore) ExtendSession(_ context.Context, tokenHash []byte, expiresAt time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	found := s.sessions[string(tokenHash)]
+	found.expiresAt = expiresAt
+	found.lastSeenAt = expiresAt.Add(-sessionLifetime)
+	s.sessions[string(tokenHash)] = found
+	s.extended++
+	return nil
+}
+
+func (s *fakeAuthStore) DeleteSession(_ context.Context, tokenHash []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.sessions, string(tokenHash))
+	return nil
+}
+
+type fakeProjectStore struct{}
+
+func (fakeProjectStore) ProjectsForUser(_ context.Context, userID string) ([]project, error) {
+	if userID != testUserID {
+		return []project{}, nil
+	}
+	return []project{{ID: testProjectID, Name: "Consumer app"}}, nil
+}
+
+func (fakeProjectStore) IsMember(_ context.Context, userID, projectID string) (bool, error) {
+	return userID == testUserID && projectID == testProjectID, nil
+}
+
+type testServer struct {
+	handler http.Handler
+	auth    *fakeAuthStore
+	clock   *fakeClock
+}
+
+func newTestServer(t *testing.T) *testServer {
+	t.Helper()
+	hash, err := password.Hash(testPassword, testHashParams)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checker, err := newPasswordChecker(2, testHashParams)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := &fakeClock{t: time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)}
+	auth := &fakeAuthStore{hash: hash, sessions: map[string]session{}}
+	ok := func(context.Context) error { return nil }
+	handler := newHandler(&api{
+		logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
+		auth:       auth,
+		projects:   fakeProjectStore{},
+		passwords:  checker,
+		limiter:    newLoginLimiter(clock.now),
+		cookie:     cookieConfig{},
+		now:        clock.now,
+		clickHouse: ok,
+		postgres:   ok,
+	})
+	return &testServer{handler: handler, auth: auth, clock: clock}
+}
+
+type request struct {
+	method  string
+	path    string
+	body    string
+	cookie  *http.Cookie
+	csrf    bool
+	remote  string
+	headers map[string]string
+}
+
+func (s *testServer) do(r request) *httptest.ResponseRecorder {
+	var body io.Reader
+	if r.body != "" {
+		body = strings.NewReader(r.body)
+	}
+	req := httptest.NewRequest(r.method, r.path, body)
+	if r.cookie != nil {
+		req.AddCookie(r.cookie)
+	}
+	if r.csrf {
+		req.Header.Set("X-Path-CSRF", "1")
+	}
+	if r.remote != "" {
+		req.RemoteAddr = r.remote
+	}
+	for key, value := range r.headers {
+		req.Header.Set(key, value)
+	}
+	recorder := httptest.NewRecorder()
+	s.handler.ServeHTTP(recorder, req)
+	return recorder
+}
+
+// login signs in the test user and returns the session cookie.
+func (s *testServer) login(t *testing.T) *http.Cookie {
+	t.Helper()
+	response := s.do(request{method: "POST", path: "/api/v1/auth/login", csrf: true,
+		body: `{"email":"` + testEmail + `","password":"` + testPassword + `"}`})
+	if response.Code != http.StatusNoContent {
+		t.Fatalf("login returned HTTP %d: %s", response.Code, response.Body)
+	}
+	for _, cookie := range response.Result().Cookies() {
+		if cookie.Name == secureCookieName {
+			return cookie
+		}
+	}
+	t.Fatal("login set no session cookie")
+	return nil
+}
