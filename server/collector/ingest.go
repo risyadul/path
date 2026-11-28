@@ -3,6 +3,10 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"maps"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,6 +17,8 @@ const (
 	maxEventBytes   = 1_000_000
 	maxReasonChars  = 255
 	maxEventIDChars = 255
+	// Mirrors event.json properties.maxProperties.
+	maxEventProperties = 254
 )
 
 type eventResult struct {
@@ -79,6 +85,10 @@ func processEvent(ctx batchContext, raw json.RawMessage) (eventResult, eventRow,
 	if isObject {
 		stripped = normalizeEvent(event)
 	}
+	// After normalization, so names that merge when truncated count once.
+	if reason := checkProperties(event); reason != "" {
+		return drop(eventID, reason), eventRow{}, identityRows{}, stripped
+	}
 	if err := spec.ValidateValue(spec.KindEvent, value); err != nil {
 		reason := "invalid_event: " + strings.TrimPrefix(err.Error(), "validate event: ")
 		return drop(eventID, reason), eventRow{}, identityRows{}, stripped
@@ -122,6 +132,31 @@ func mapEvent(ctx batchContext, event map[string]any) (eventRow, identityRows, s
 		return eventRow{}, identityRows{}, "invalid_event: identity"
 	}
 	return row, identity, ""
+}
+
+// checkProperties rejects property counts and value types the schema forbids
+// before schema validation, which would allocate an error for every bad value.
+// It stops at the first problem, in key order so the reason is stable.
+func checkProperties(event map[string]any) string {
+	properties, ok := event["properties"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	if len(properties) > maxEventProperties {
+		return fmt.Sprintf("invalid_event: properties has more than %d keys", maxEventProperties)
+	}
+	for _, key := range slices.Sorted(maps.Keys(properties)) {
+		if _, ok := properties[key].(string); !ok {
+			return "invalid_event: property value at JSON Pointer " + strconv.Quote(propertyPointer(key)) + " must be a string"
+		}
+	}
+	return ""
+}
+
+var pointerEscaper = strings.NewReplacer("~", "~0", "/", "~1")
+
+func propertyPointer(key string) string {
+	return "/properties/" + pointerEscaper.Replace(key)
 }
 
 func resultEventID(event map[string]any) string {

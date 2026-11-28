@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -176,5 +177,39 @@ func TestOversizedEventDrops(t *testing.T) {
 	results, _, _ := processEvents(batchContext{projectID: testProject, receivedAt: testNow}, []json.RawMessage{json.RawMessage(raw)})
 	if results[0].Status != "drop" || results[0].Reason != "event_too_large" || results[0].EventID != eventID {
 		t.Fatalf("got %+v", results[0])
+	}
+}
+
+func TestPropertiesArePrecheckedBeforeSchemaValidation(t *testing.T) {
+	withProperties := func(properties string) json.RawMessage {
+		return json.RawMessage(strings.Replace(event(eventID), `"properties":{"plan":"pro"}`, `"properties":`+properties, 1))
+	}
+	var tooMany strings.Builder
+	tooMany.WriteByte('{')
+	for index := range maxEventProperties + 1 {
+		if index > 0 {
+			tooMany.WriteByte(',')
+		}
+		fmt.Fprintf(&tooMany, `"p%d":"v"`, index)
+	}
+	tooMany.WriteByte('}')
+	for _, test := range []struct {
+		name, properties, reason string
+	}{
+		{"first non-string value in key order", `{"z":1,"b":true,"a":"ok"}`, `invalid_event: property value at JSON Pointer "/properties/b" must be a string`},
+		{"null value", `{"a":null}`, `invalid_event: property value at JSON Pointer "/properties/a" must be a string`},
+		{"escaped key", `{"a/b~c":{}}`, `invalid_event: property value at JSON Pointer "/properties/a~1b~0c" must be a string`},
+		{"too many keys", tooMany.String(), "invalid_event: properties has more than 254 keys"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			result, _, _, _ := processEvent(batchContext{projectID: testProject, receivedAt: testNow}, withProperties(test.properties))
+			if result.Status != "drop" || result.Reason != test.reason || result.EventID != eventID {
+				t.Fatalf("got %+v, want drop %q", result, test.reason)
+			}
+		})
+	}
+	result, _, _, _ := processEvent(batchContext{projectID: testProject, receivedAt: testNow}, withProperties(`{"a":"1","b":""}`))
+	if result.Status != "accepted" {
+		t.Fatalf("string properties were rejected: %+v", result)
 	}
 }
