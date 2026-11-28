@@ -19,13 +19,23 @@ package enum Command: Sendable {
   case protectedDataAvailable
   case background(done: @Sendable () -> Void)
 
-  /// High-volume calls may be dropped when the queue is saturated; control calls never are,
-  /// so consent changes and setup always take effect.
-  var isDroppable: Bool {
+  /// Which cap a call counts against while it waits for the SDK queue. Calls over their cap are
+  /// dropped. Setup, consent, `reset` and background calls always run, so privacy choices take
+  /// effect and background tasks end.
+  var admission: Admission {
     switch self {
-    case .track, .screen: return true
-    default: return false
+    case .track, .screen: return .event
+    case .setup, .optIn, .optOut, .reset, .background: return .always
+    case .screenMetrics, .identify, .alias, .register, .unregister, .flush, .foreground,
+      .protectedDataAvailable:
+      return .control
     }
+  }
+
+  enum Admission {
+    case event
+    case control
+    case always
   }
 }
 

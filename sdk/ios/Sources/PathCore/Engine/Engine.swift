@@ -16,9 +16,12 @@ package final class Engine: @unchecked Sendable {
 
   let environment: EngineEnvironment
   let queue = DispatchQueue(label: "com.risyadul.path.core", qos: .utility)
-  /// Counts commands waiting on `queue`. `wait(timeout: .now())` never blocks; when the queue is
-  /// saturated, droppable calls are discarded instead of growing memory or stalling the caller.
-  private let pending = DispatchSemaphore(value: Engine.maxPendingCommands)
+  /// Count `track`/`screen` calls and other bounded calls waiting on `queue`, up to
+  /// `maxPendingCommands` each. `wait(timeout: .now())` never blocks; over the cap a call is
+  /// dropped instead of growing memory or stalling the caller.
+  private let pendingEvents = DispatchSemaphore(value: Engine.maxPendingCommands)
+  private let pendingControls = DispatchSemaphore(value: Engine.maxPendingCommands)
+  private let droppedCalls = DroppedCallCounter()
 
   // MARK: Queue-confined state
 
@@ -65,15 +68,27 @@ package final class Engine: @unchecked Sendable {
   /// Safe to call from any thread, including the main thread: never blocks.
   package func submit(_ command: Command) {
     let date = environment.now()
-    let isGated = command.isDroppable
-    if isGated, pending.wait(timeout: .now()) != .success {
+    let gate: DispatchSemaphore?
+    switch command.admission {
+    case .event: gate = pendingEvents
+    case .control: gate = pendingControls
+    case .always: gate = nil
+    }
+    if let gate, gate.wait(timeout: .now()) != .success {
+      droppedCalls.increment()
       return
     }
     queue.async { [self] in
-      defer { if isGated { pending.signal() } }
+      defer { gate?.signal() }
       perform(command, at: date)
+      if let dropped = droppedCalls.takeUnreported() {
+        log.debug("Dropped \(dropped) calls while the SDK queue was full")
+      }
     }
   }
+
+  /// Calls dropped at the caller because the queue was full, since launch.
+  package var droppedCallCount: Int { droppedCalls.total }
 
   var urlSession: URLSession {
     if let urlSessionStorage { return urlSessionStorage }
@@ -284,6 +299,28 @@ package final class Engine: @unchecked Sendable {
       DispatchQueue.main.async {
         MainActor.assumeIsolated { PathKillSwitch.isTripped = true }
       }
+    }
+  }
+}
+
+/// Lock-protected, because calls are dropped on the caller's thread.
+private final class DroppedCallCounter: @unchecked Sendable {
+  private let lock = NSLock()
+  private var count = 0
+  private var reported = 0
+
+  var total: Int { lock.withLock { count } }
+
+  func increment() {
+    lock.withLock { count += 1 }
+  }
+
+  /// The number dropped since the last call, or nil when there are none.
+  func takeUnreported() -> Int? {
+    lock.withLock {
+      guard count > reported else { return nil }
+      defer { reported = count }
+      return count - reported
     }
   }
 }
