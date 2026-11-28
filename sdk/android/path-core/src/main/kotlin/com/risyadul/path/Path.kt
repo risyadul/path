@@ -80,7 +80,8 @@ public object Path {
 
     /**
      * Sets the user id carried by later events and records an `$identify` event with [traits].
-     * A null [userId] is ignored.
+     * Identifying a different user than the current one first acts like [reset] (new anonymous
+     * id, device id and session, no super properties), keeping consent. A null [userId] is ignored.
      */
     @JvmStatic
     @JvmOverloads

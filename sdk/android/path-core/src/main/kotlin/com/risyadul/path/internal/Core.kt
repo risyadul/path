@@ -97,7 +97,7 @@ internal class Core(
             is Command.Unregister -> unregister(command.name)
             is Command.Foreground -> foreground(command)
             is Command.Capture -> capture(command)
-            Command.Reset -> reset()
+            Command.Reset -> reset(parts.clock())
             Command.OptIn -> optIn()
             Command.OptOut -> optOut()
             Command.Flush -> parts.scheduler.requestFlush()
@@ -133,6 +133,8 @@ internal class Core(
         if (userId.isEmpty()) return debugDrop("empty user id")
         val traits = Limits.properties(command.traits)
         if (userId == identity.userId && traits.isEmpty()) return
+        // A different user must not inherit the previous user's anonymous history.
+        if (identity.userId != null && identity.userId != userId) reset(command.at)
         identity = Identity(identity.anonymousId, identity.deviceId, userId)
         state.write(state.identityEntries(identity))
         if (beginEvent(command.at)) emit(EventType.IDENTIFY, IDENTIFY_EVENT, command.at, traits)
@@ -183,8 +185,8 @@ internal class Core(
         }
     }
 
-    private fun reset() {
-        val now = parts.clock()
+    /** Starts a new anonymous identity, device id and session; consent is kept. */
+    private fun reset(now: Long) {
         identity = Identity(parts.uuid.next(now), parts.uuid.next(now), null)
         superProperties = emptyMap()
         session = null

@@ -103,6 +103,47 @@ class CoreTest {
     }
 
     @Test
+    fun identifyingADifferentUserResetsFirstButKeepsConsent() {
+        val harness = optedIn()
+        harness.send(Command.Register(mapOf("plan" to "pro")))
+        harness.send(Command.Identify(harness.now, "user-a", null))
+        harness.screen("Home")
+        harness.send(Command.Identify(harness.now, "user-b", mapOf("tier" to "gold")))
+        harness.track("After")
+
+        val events = harness.stored()
+        val (identifyA, home, identifyB) = events
+        val after = events[3]
+        assertEquals(identifyA["anonymous_id"], home["anonymous_id"])
+        assertNotEquals(home["anonymous_id"], identifyB["anonymous_id"])
+        assertNotEquals(device(home)["id"], device(identifyB)["id"])
+        assertNotEquals(home["session_id"], identifyB["session_id"])
+        assertEquals("user-b", identifyB["user_id"])
+        assertEquals(mapOf("tier" to "gold"), identifyB["properties"])
+        assertEquals(identifyB["anonymous_id"], after["anonymous_id"])
+        assertEquals("user-b", after["user_id"])
+        assertEquals(emptyMap<String, String>(), after["properties"])
+        assertEquals("", (after["screen"] as Map<*, *>)["name"])
+        assertTrue(harness.core.isUploadAllowed())
+
+        transport.reply(200, CONFIG_OK)
+        val restarted = CoreHarness(database, transport)
+        restarted.track("After Restart")
+        assertEquals(after["anonymous_id"], restarted.stored().last()["anonymous_id"])
+    }
+
+    @Test
+    fun identifyingAfterAnAnonymousStartKeepsTheAnonymousId() {
+        val harness = optedIn()
+        harness.track("Anonymous")
+        harness.send(Command.Identify(harness.now, "user-a", null))
+
+        val (anonymous, identify) = harness.stored()
+        assertEquals(anonymous["anonymous_id"], identify["anonymous_id"])
+        assertEquals(anonymous["session_id"], identify["session_id"])
+    }
+
+    @Test
     fun aliasLinksThePreviousIdentityWithoutChangingTheCurrentOne() {
         val harness = optedIn()
         harness.send(Command.Alias(harness.now, "user-2", null))

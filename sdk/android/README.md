@@ -56,7 +56,10 @@ is being copied drops that one call.
   becomes available.
   `identify` and `alias` send `$identify` / `$alias`; `alias(userId, previousId)` defaults
   `previousId` to the current user id or the anonymous id. `reset()` rotates the anonymous id,
-  device id and session and clears the user id and super properties.
+  device id and session and clears the user id and super properties. `identify` with a different
+  user id than the current one first acts like `reset()` (keeping consent), so one user's
+  anonymous history is never linked to the next; the same user again without traits records
+  nothing.
 - **Queue.** SQLite in `noBackupFilesDir` (app data, excluded from backups, never the cache
   directory), capped at 10,000 events, 10 MB and 7 days; the oldest rows go first. Rows are
   deleted only after a per-event `accepted` or `drop` result.
