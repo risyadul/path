@@ -3,8 +3,14 @@ plugins {
     alias(libs.plugins.kotlin.android)
 }
 
+val pathEndpoint = providers.gradleProperty("path.endpoint").getOrElse("http://10.0.2.2:18080")
+val pathWriteKey = providers.gradleProperty("path.writeKey").getOrElse("path_sample_local_dev_key")
+
+fun buildConfigString(value: String): String = "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
 android {
     namespace = "com.risyadul.path.sample"
+    buildFeatures.buildConfig = true
     compileSdk =
         libs.versions.compileSdk
             .get()
@@ -20,6 +26,8 @@ android {
             libs.versions.targetSdk
                 .get()
                 .toInt()
+        buildConfigField("String", "PATH_ENDPOINT", buildConfigString(pathEndpoint))
+        buildConfigField("String", "PATH_WRITE_KEY", buildConfigString(pathWriteKey))
     }
 
     buildTypes {
