@@ -220,7 +220,7 @@ func TestBatchRequest(t *testing.T) {
 	}
 
 	// Give the wire and decoded sizes room below admission limits to test framing.
-	handler := testHandlerWithBudget((maxBatchBytes+maxGzipBytes)*clientBudgetDivisor, defaultIPLimit)
+	handler := testHandlerWithBudget((maxBatchBytes+maxGzipBytes)*heapBytesPerDecodedByte*clientBudgetDivisor, defaultIPLimit)
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			request := httptest.NewRequest("POST", "/v1/batch", bytes.NewReader(test.body))
@@ -394,7 +394,7 @@ func TestGzipReleasesPartialReservationOnOverload(t *testing.T) {
 	payload := envelope(event(eventID)) + strings.Repeat(" ", 2048)
 	compressed := gzipBytes(t, payload)
 	// Gzip charges only decoded bytes, so one byte short of the payload overloads it.
-	handler := testHandlerWithBudget(int64(len(payload)-1)*clientBudgetDivisor, defaultIPLimit)
+	handler := testHandlerWithBudget(int64(len(payload)-1)*heapBytesPerDecodedByte*clientBudgetDivisor, defaultIPLimit)
 
 	send := func(body []byte, encoding string) *httptest.ResponseRecorder {
 		request := httptest.NewRequest(http.MethodPost, "/v1/batch", bytes.NewReader(body))

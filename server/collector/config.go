@@ -15,11 +15,15 @@ import (
 )
 
 const (
-	// Every client share (budget / clientBudgetDivisor) must hold one maximum
-	// batch, so an over-limit batch gets a deterministic 413 instead of a 429 loop.
-	minBatchBudget     = clientBudgetDivisor * maxBatchBytes
+	// Every client share (budget / clientBudgetDivisor) must hold the charge
+	// for one maximum batch, so an over-limit batch gets a deterministic 413
+	// instead of a 429 loop.
+	minBatchBudget     = clientBudgetDivisor * heapBytesPerDecodedByte * maxBatchBytes
 	defaultBatchBudget = minBatchBudget
 	defaultIPLimit     = 64
+	// The budget charges live heap, which leaves half of GOMEMLIMIT for the
+	// rest of the process.
+	gomemlimitBudgetDivisor = 2
 )
 
 var bearerToken = regexp.MustCompile(`^[A-Za-z0-9._~+/-]+=*$`)
@@ -75,6 +79,7 @@ func loadConfig(getenv func(string) string) (config, error) {
 		}
 	}
 
+
 	pgConfig, err := postgres.Config(getenv)
 	if err != nil {
 		return config{}, err
@@ -107,8 +112,8 @@ func validateBatchMemory(budget, memoryLimit int64) error {
 	if memoryLimit == math.MaxInt64 {
 		return fmt.Errorf("GOMEMLIMIT must be set to a finite memory limit")
 	}
-	if budget > memoryLimit/4 {
-		return fmt.Errorf("PATH_BATCH_DECODE_BUDGET_BYTES must be at most one quarter of GOMEMLIMIT")
+	if budget > memoryLimit/gomemlimitBudgetDivisor {
+		return fmt.Errorf("PATH_BATCH_DECODE_BUDGET_BYTES must be at most half of GOMEMLIMIT")
 	}
 	return nil
 }

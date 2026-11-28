@@ -136,7 +136,7 @@ func TestBatchAdmissionUnderSimulatedPressure(t *testing.T) {
 				}
 			}
 			for range profile.largeUploads {
-				hold(maxBatchBytes, budget.clientBytes)
+				hold(maxBatchBytes, budget.clientBytes/heapBytesPerDecodedByte)
 			}
 			for range profile.waitingUploads {
 				hold(smallUploadLimit, 0)
@@ -229,11 +229,11 @@ func TestBatchClientShare(t *testing.T) {
 	second := batchReservation{budget: budget, client: clients.tryAcquire(key, now).bytes}
 	other := clients.tryAcquire(netip.MustParseAddr("192.0.2.2"), now)
 	independent := batchReservation{budget: budget, client: other.bytes}
-	if !first.grow(budget.clientBytes) || second.grow(1) || !independent.grow(1) {
+	if !first.grow(budget.clientBytes/heapBytesPerDecodedByte) || second.grow(1) || !independent.grow(1) {
 		t.Fatal("the byte share was neither enforced nor isolated as expected")
 	}
 	first.release()
-	if !second.grow(budget.clientBytes) {
+	if !second.grow(budget.clientBytes / heapBytesPerDecodedByte) {
 		t.Fatal("the first request leaked the client's byte share")
 	}
 	second.release()

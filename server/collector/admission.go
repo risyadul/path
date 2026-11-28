@@ -11,11 +11,14 @@ import (
 )
 
 const (
-	clientBudgetDivisor = 32
-	clientStartRate     = 20
-	clientStartBurst    = 40
-	clientRetention     = 10 * time.Second
-	maxTrackedClients   = 16_384
+	clientBudgetDivisor = 16
+	// Measured live heap per decoded byte, including the body, decoded JSON
+	// values and rows (3.9x); the budget charges this multiple.
+	heapBytesPerDecodedByte = 4
+	clientStartRate         = 20
+	clientStartBurst        = 40
+	clientRetention         = 10 * time.Second
+	maxTrackedClients       = 16_384
 )
 
 type batchBudget struct {
@@ -37,14 +40,18 @@ type batchReservation struct {
 	budget        batchBudget
 	client        *semaphore.Weighted
 	declaredLarge bool
-	bytes         int64
+	decoded       int64
+	bytes         int64 // Charged bytes: decoded * heapBytesPerDecodedByte.
 	largeBytes    int64
 }
 
-func (r *batchReservation) grow(bytes int64) bool {
-	bytes = max(bytes, r.bytes)
+// grow raises the reservation to cover decoded body bytes, charged at their
+// live heap cost.
+func (r *batchReservation) grow(decoded int64) bool {
+	decoded = max(decoded, r.decoded)
+	bytes := decoded * heapBytesPerDecodedByte
 	var largeBytes int64
-	if r.declaredLarge || bytes > smallUploadLimit {
+	if r.declaredLarge || decoded > smallUploadLimit {
 		largeBytes = bytes
 	}
 	delta := bytes - r.bytes
@@ -61,7 +68,7 @@ func (r *batchReservation) grow(bytes int64) bool {
 		r.client.Release(delta)
 		return false
 	}
-	r.bytes, r.largeBytes = bytes, largeBytes
+	r.decoded, r.bytes, r.largeBytes = decoded, bytes, largeBytes
 	return true
 }
 

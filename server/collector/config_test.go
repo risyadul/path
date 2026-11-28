@@ -23,8 +23,8 @@ func TestLoadConfig(t *testing.T) {
 		{"missing Postgres host", "POSTGRES_HOST", "", "POSTGRES_HOST"},
 		{"missing Postgres password", "POSTGRES_PASSWORD", "", "POSTGRES_PASSWORD"},
 		{"invalid Postgres port", "POSTGRES_PORT", "0", "POSTGRES_PORT"},
-		{"custom decode budget", "PATH_BATCH_DECODE_BUDGET_BYTES", "80000001", ""},
-		{"decode budget below one maximum batch per client", "PATH_BATCH_DECODE_BUDGET_BYTES", "79999999", "PATH_BATCH_DECODE_BUDGET_BYTES"},
+		{"custom decode budget", "PATH_BATCH_DECODE_BUDGET_BYTES", "160000001", ""},
+		{"decode budget below one maximum batch per client", "PATH_BATCH_DECODE_BUDGET_BYTES", "159999999", "PATH_BATCH_DECODE_BUDGET_BYTES"},
 		{"custom per-IP cap", "PATH_BATCH_MAX_IN_FLIGHT_PER_IP", "7", ""},
 		{"zero per-IP cap", "PATH_BATCH_MAX_IN_FLIGHT_PER_IP", "0", "PATH_BATCH_MAX_IN_FLIGHT_PER_IP"},
 		{"custom trusted proxy", "PATH_CADDY_IP", "172.31.242.13", ""},
@@ -61,7 +61,7 @@ func TestLoadConfig(t *testing.T) {
 			}
 			wantBudget := int64(defaultBatchBudget)
 			if test.key == "PATH_BATCH_DECODE_BUDGET_BYTES" {
-				wantBudget = 80_000_001
+				wantBudget = 160_000_001
 			}
 			if cfg.batchBudget != wantBudget {
 				t.Fatalf("got %d decode bytes, want %d", cfg.batchBudget, wantBudget)
@@ -85,11 +85,15 @@ func TestLoadConfig(t *testing.T) {
 }
 
 func TestValidateBatchMemory(t *testing.T) {
-	if err := validateBatchMemory(80_000_000, 320_000_000); err != nil {
+	if err := validateBatchMemory(160_000_000, 320_000_000); err != nil {
 		t.Fatal(err)
 	}
-	if err := validateBatchMemory(80_000_000, 319_999_999); err == nil {
-		t.Fatal("accepted a budget above one quarter of the Go memory limit")
+	if err := validateBatchMemory(160_000_000, 319_999_999); err == nil {
+		t.Fatal("accepted a budget above half of the Go memory limit")
+	}
+	// Compose runs the default budget under GOMEMLIMIT=384MiB.
+	if err := validateBatchMemory(defaultBatchBudget, 384<<20); err != nil {
+		t.Fatal(err)
 	}
 }
 

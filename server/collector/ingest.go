@@ -37,12 +37,15 @@ type batchContext struct {
 }
 
 // processEvents validates every entry independently and returns one result
-// per index; valid events get "accepted" until the store says otherwise.
+// per index; valid events get "accepted" until the store says otherwise. It
+// clears each entry of raws once processed so the raw JSON can be collected
+// while the rows are stored.
 func processEvents(ctx batchContext, raws []json.RawMessage) ([]eventResult, batchRows, int) {
 	results := make([]eventResult, len(raws))
 	rows := batchRows{projectID: ctx.projectID}
 	stripped := 0
 	for index, raw := range raws {
+		raws[index] = nil
 		result, row, identity, unknown := processEvent(ctx, raw)
 		result.Index = index
 		results[index] = result

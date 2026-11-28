@@ -15,7 +15,7 @@ import (
 )
 
 func TestUploadChargesReceivedBytes(t *testing.T) {
-	const budgetBytes = 4 << 20
+	const budgetBytes = 16 << 20
 	budget := newBatchBudget(budgetBytes)
 	client := semaphore.NewWeighted(budget.clientBytes)
 	reservation := batchReservation{budget: budget, client: client, declaredLarge: true}
@@ -29,10 +29,11 @@ func TestUploadChargesReceivedBytes(t *testing.T) {
 		progressDeadline: start.Add(uploadGrace),
 	}
 	chunk := make([]byte, 32<<10)
-	for _, want := range []int64{32 << 10, 64 << 10, 96 << 10} {
+	for _, received := range []int64{32 << 10, 64 << 10, 96 << 10} {
 		if n, err := upload.Read(chunk); err != nil || n != len(chunk) {
 			t.Fatalf("read %d bytes, error %v", n, err)
 		}
+		want := received * heapBytesPerDecodedByte
 		if reservation.bytes != want || reservation.largeBytes != want {
 			t.Fatalf("charged %d total/%d large, want %d", reservation.bytes, reservation.largeBytes, want)
 		}
@@ -46,7 +47,7 @@ func TestUploadChargesReceivedBytes(t *testing.T) {
 
 func TestBatchReadFailuresReleaseAdmission(t *testing.T) {
 	const clientBytes = 120 << 10
-	const budgetBytes = clientBytes * clientBudgetDivisor
+	const budgetBytes = clientBytes * heapBytesPerDecodedByte * clientBudgetDivisor
 	payload := envelope(event(eventID))
 	underBudget := payload + strings.Repeat(" ", clientBytes-len(payload))
 	ratioFixture := payload + strings.Repeat(" ", gzipRatioFloor+1-len(payload))
@@ -102,7 +103,7 @@ func TestBatchReadFailuresReleaseAdmission(t *testing.T) {
 }
 
 func TestDecodedBytesRespectLargeAllowance(t *testing.T) {
-	const budgetBytes = 400 << 10
+	const budgetBytes = heapBytesPerDecodedByte * 400 << 10
 	budget := newBatchBudget(budgetBytes)
 	hold := batchReservation{budget: budget, client: semaphore.NewWeighted(budgetBytes), declaredLarge: true}
 	if !hold.grow(100 << 10) {
