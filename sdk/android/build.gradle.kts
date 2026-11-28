@@ -14,6 +14,7 @@ plugins {
     alias(libs.plugins.android.library) apply false
     alias(libs.plugins.android.application) apply false
     alias(libs.plugins.android.test) apply false
+    alias(libs.plugins.androidx.benchmark) apply false
     alias(libs.plugins.kotlin.android) apply false
     alias(libs.plugins.kotlin.compose) apply false
     alias(libs.plugins.ktlint)
@@ -24,7 +25,7 @@ plugins {
 group = "com.risyadul.path"
 
 apiValidation {
-    ignoredProjects.addAll(listOf("sample", "benchmark"))
+    ignoredProjects.addAll(listOf("sample", "benchmark", "microbenchmark"))
     ignoredClasses.add("com.risyadul.path.BuildConfig")
     nonPublicMarkers.add("androidx.annotation.RestrictTo")
 }

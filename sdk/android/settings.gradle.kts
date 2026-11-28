@@ -26,4 +26,5 @@ include(
     ":path-compose",
     ":sample",
     ":benchmark",
+    ":microbenchmark",
 )

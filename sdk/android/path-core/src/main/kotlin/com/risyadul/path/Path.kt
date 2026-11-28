@@ -27,7 +27,7 @@ import java.util.concurrent.atomic.AtomicReference
  */
 @Suppress("TooManyFunctions") // One function per public API call.
 public object Path {
-    private val runtime: AtomicReference<Runtime?> get() = RuntimeHolder.ref
+    internal val runtime: AtomicReference<Runtime?> get() = RuntimeHolder.ref
 
     /**
      * Starts the SDK once per process. Later calls are ignored, and so are null arguments and an
