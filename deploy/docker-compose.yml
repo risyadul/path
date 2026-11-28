@@ -1,0 +1,230 @@
+name: path
+
+x-postgres-connection: &postgres-connection
+  POSTGRES_HOST: postgres
+  POSTGRES_DB: path
+  POSTGRES_SSLMODE: disable
+
+services:
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.8.33.6
+    restart: unless-stopped
+    mem_limit: 1536m
+    ulimits:
+      nofile: 262144
+    entrypoint: ["/bin/bash", "/etc/clickhouse-server/path-entrypoint.sh"]
+    environment:
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:?set CLICKHOUSE_USER in deploy/.env}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD in deploy/.env}
+      PATH_MIGRATE_IP: ${PATH_MIGRATE_IP:-172.31.242.12}
+    volumes:
+      - clickhouse-data:/var/lib/clickhouse
+      - ./clickhouse/entrypoint.sh:/etc/clickhouse-server/path-entrypoint.sh:ro
+      - ./clickhouse/server.xml:/etc/clickhouse-server/config.d/path.xml:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8123/ping"]
+      interval: 5s
+      timeout: 3s
+      start_period: 30s
+      retries: 12
+
+  postgres:
+    image: postgres:17.12-bookworm
+    mem_limit: 512m
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: path
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in deploy/.env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 5s
+      timeout: 3s
+      start_period: 15s
+      retries: 12
+
+  minio:
+    build: ./minio
+    image: path-minio:RELEASE.2025-10-15T17-29-55Z
+    mem_limit: 512m
+    restart: unless-stopped
+    init: true
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?set MINIO_ROOT_USER in deploy/.env}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD in deploy/.env}
+      MINIO_UPDATE: "off"
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "mc", "stat", "local/path-replay"]
+      interval: 5s
+      timeout: 3s
+      start_period: 15s
+      retries: 12
+
+  migrate:
+    build:
+      context: ../server
+      dockerfile: migrate/Dockerfile
+    restart: "no"
+    mem_limit: 128m
+    read_only: true
+    environment:
+      <<: *postgres-connection
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in deploy/.env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
+      POSTGRES_API_PASSWORD: ${POSTGRES_API_PASSWORD:?set POSTGRES_API_PASSWORD in deploy/.env}
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:?set CLICKHOUSE_USER in deploy/.env}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD in deploy/.env}
+      CLICKHOUSE_INGEST_PASSWORD: ${CLICKHOUSE_INGEST_PASSWORD:?set CLICKHOUSE_INGEST_PASSWORD in deploy/.env}
+      CLICKHOUSE_QUERY_PASSWORD: ${CLICKHOUSE_QUERY_PASSWORD:?set CLICKHOUSE_QUERY_PASSWORD in deploy/.env}
+      PATH_NETWORK_SUBNET: ${PATH_NETWORK_SUBNET:-172.31.242.0/24}
+      PATH_COLLECTOR_IP: ${PATH_COLLECTOR_IP:-172.31.242.10}
+      PATH_API_IP: ${PATH_API_IP:-172.31.242.11}
+      PATH_MIGRATE_IP: ${PATH_MIGRATE_IP:-172.31.242.12}
+    networks:
+      default:
+        ipv4_address: ${PATH_MIGRATE_IP:-172.31.242.12}
+    volumes:
+      - ./clickhouse/migrations:/migrations/clickhouse:ro
+      - ./postgres/migrations:/migrations/postgres:ro
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+
+  collector:
+    cpus: 2
+    restart: unless-stopped
+    mem_limit: 512m
+    build:
+      context: ../server
+      dockerfile: collector/Dockerfile
+    environment:
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_USER: path_ingest
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_INGEST_PASSWORD:?set CLICKHOUSE_INGEST_PASSWORD in deploy/.env}
+      GOMEMLIMIT: 384MiB
+      PATH_CADDY_IP: ${PATH_CADDY_IP:-172.31.242.13}
+      PATH_BATCH_MAX_IN_FLIGHT_PER_IP: ${PATH_BATCH_MAX_IN_FLIGHT_PER_IP:-64}
+      PATH_BATCH_DECODE_BUDGET_BYTES: ${PATH_BATCH_DECODE_BUDGET_BYTES:-80000000}
+      PATH_WRITE_KEYS: ${PATH_WRITE_KEYS:?set PATH_WRITE_KEYS in deploy/.env}
+    networks:
+      default:
+        ipv4_address: ${PATH_COLLECTOR_IP:-172.31.242.10}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      clickhouse:
+        condition: service_healthy
+    stop_grace_period: 15s
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 6
+
+  api:
+    restart: unless-stopped
+    mem_limit: 256m
+    build:
+      context: ../server
+      dockerfile: api/Dockerfile
+    environment:
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_USER: path_query
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_QUERY_PASSWORD:?set CLICKHOUSE_QUERY_PASSWORD in deploy/.env}
+      <<: *postgres-connection
+      POSTGRES_USER: path_api
+      POSTGRES_PASSWORD: ${POSTGRES_API_PASSWORD:?set POSTGRES_API_PASSWORD in deploy/.env}
+    networks:
+      default:
+        ipv4_address: ${PATH_API_IP:-172.31.242.11}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      clickhouse:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    stop_grace_period: 15s
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 6
+
+  caddy:
+    image: caddy:2.11.9-alpine
+    mem_limit: 512m
+    environment:
+      GOMEMLIMIT: 410MiB
+      PATH_EDGE_IP: ${PATH_EDGE_IP:-172.31.242.14}
+    restart: unless-stopped
+    user: "65532:65532"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs:
+      - /data:uid=65532,gid=65532,mode=0700
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    networks:
+      default:
+        ipv4_address: ${PATH_CADDY_IP:-172.31.242.13}
+    depends_on:
+      collector:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          wget -q -O /dev/null http://127.0.0.1:8080/healthz &&
+          wget -q -O /dev/null http://127.0.0.1:8080/api/healthz
+      interval: 5s
+      timeout: 3s
+      retries: 6
+
+  edge:
+    image: haproxy:3.2.27-alpine
+    mem_limit: 128m
+    restart: unless-stopped
+    user: "65532:65532"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    environment:
+      PATH_CADDY_IP: ${PATH_CADDY_IP:-172.31.242.13}
+    ports:
+      - "127.0.0.1:${PATH_HTTP_PORT:-18080}:8080"
+    volumes:
+      - ./haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    networks:
+      default:
+        ipv4_address: ${PATH_EDGE_IP:-172.31.242.14}
+    depends_on:
+      caddy:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 6
+
+volumes:
+  clickhouse-data:
+  postgres-data:
+  minio-data:
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${PATH_NETWORK_SUBNET:-172.31.242.0/24}
+          ip_range: ${PATH_NETWORK_IP_RANGE:-172.31.242.128/25}

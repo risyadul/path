@@ -1,0 +1,4 @@
+<clickhouse>
+    <!-- Reserve 20% of the 1.5 GiB container limit for untracked memory. -->
+    <max_server_memory_usage_to_ram_ratio>0.8</max_server_memory_usage_to_ram_ratio>
+</clickhouse>

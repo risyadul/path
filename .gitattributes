@@ -1,0 +1,2 @@
+deploy/clickhouse/migrations/*.sql text eol=lf
+deploy/postgres/migrations/*.sql text eol=lf

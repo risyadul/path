@@ -1,0 +1,53 @@
+{
+	admin off
+	auto_https off
+	persist_config off
+	servers {
+		protocols h1 h2
+		listener_wrappers {
+			proxy_protocol {
+				allow {$PATH_EDGE_IP}/32
+				fallback_policy skip
+			}
+			tls
+		}
+		max_header_size 16KiB
+		# Forward early collector responses while the client is still uploading.
+		enable_full_duplex
+		timeouts {
+			read_header 5s
+			idle 30s
+		}
+	}
+}
+
+:8080 {
+	# The upstream HTTP transport can synthesize Content-Length: 0 for an empty POST.
+	@missingBatchLength {
+		method POST
+		path /v1/batch
+		not header Content-Length *
+	}
+	handle @missingBatchLength {
+		respond "Length Required" 411
+	}
+
+	@collector path /healthz /v1/*
+	handle @collector {
+		reverse_proxy collector:8080 {
+			header_up X-Forwarded-For {client_ip}
+			transport http {
+				expect_continue_timeout 5s
+			}
+		}
+	}
+
+	handle /api/healthz {
+		rewrite * /healthz
+		reverse_proxy api:8080
+	}
+
+	handle {
+		respond 404
+	}
+}
