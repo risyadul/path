@@ -139,9 +139,16 @@ public object Path {
         submit { Command.OptIn }
     }
 
-    /** Stops recording and uploads, and deletes events still waiting on the device. Persisted. */
+    /**
+     * Stops recording and uploads, and deletes events still waiting on the device. Persisted.
+     * It still works after an internal error disabled the SDK (best effort).
+     */
     @JvmStatic
     public fun optOut() {
+        if (KillSwitch.isTripped) {
+            runCatching { runtime.get()?.optOutAfterKillSwitch() }
+            return
+        }
         submit { Command.OptOut }
     }
 

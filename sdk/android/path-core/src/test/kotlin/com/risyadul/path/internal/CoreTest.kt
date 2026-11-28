@@ -2,6 +2,7 @@ package com.risyadul.path.internal
 
 import com.risyadul.path.internal.net.FakeTransport
 import com.risyadul.path.internal.net.InflightBatch
+import com.risyadul.path.internal.store.OptOutMarker
 import com.risyadul.path.internal.store.PathDatabase
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -19,6 +20,7 @@ class CoreTest {
     private val context = RuntimeEnvironment.getApplication()
     private val database = PathDatabase(context)
     private val transport = FakeTransport()
+    private val marker = OptOutMarker.at(context)
 
     @After
     fun close() {
@@ -204,6 +206,36 @@ class CoreTest {
         restarted.track("Still Dropped")
         assertTrue(restarted.storedJson().isEmpty())
         assertFalse(restarted.core.isUploadAllowed())
+    }
+
+    @Test
+    fun optOutWritesTheMarkerAndOptInRemovesIt() {
+        val harness = optedIn()
+        assertFalse(marker.isPresent)
+
+        harness.send(Command.OptOut)
+        assertTrue(marker.isPresent)
+
+        transport.reply(200, CONFIG_OK)
+        harness.send(Command.OptIn)
+        assertFalse(marker.isPresent)
+        assertTrue(harness.core.isUploadAllowed())
+    }
+
+    @Test
+    fun aMarkerWinsOverADatabaseThatStillSaysOptedIn() {
+        val harness = optedIn()
+        harness.track("Queued")
+        // The opt-out reached the marker but not the database.
+        marker.set(true)
+
+        val restarted = CoreHarness(database, transport)
+        restarted.track("Dropped")
+
+        assertFalse(restarted.core.isUploadAllowed())
+        assertFalse(restarted.core.isRecording)
+        assertTrue(restarted.storedJson().isEmpty())
+        assertEquals("0", database.kvGet("consent.opted_in"))
     }
 
     @Test

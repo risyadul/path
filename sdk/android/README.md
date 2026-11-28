@@ -43,6 +43,11 @@ is being copied drops that one call.
   that thread; the database, device info and network callback are set up on it. The in-memory hand-off queue holds at most
   5,000 calls and drops new calls beyond that.
 - **Consent.** Nothing is recorded or sent before `optIn()`. `optOut()` deletes queued events.
+  It also writes an empty `path-core.opted-out` marker file next to the database (on the worker
+  thread); start-up reads it before anything else and stays opted out even if the database still
+  says opted in, and `optIn()` removes it. `optOut()` still works after the kill switch tripped:
+  it then starts one short-lived background thread that writes the marker and, if the database
+  opens, the opted-out state and an empty queue.
 - **Events** follow `spec/schema/v1/event.json`: UUIDv7 `event_id`, ISO-8601 timestamps with the
   local offset, a persisted UUIDv7 `anonymous_id`, a per-install random `context.device.id`
   (never an advertising or hardware id), and a UUIDv7 `session_id` that rotates after more than

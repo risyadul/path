@@ -10,7 +10,9 @@ import com.risyadul.path.internal.net.HttpTransport
 import com.risyadul.path.internal.net.InflightBatch
 import com.risyadul.path.internal.net.UploadTarget
 import com.risyadul.path.internal.store.EventStore
+import com.risyadul.path.internal.store.OptOutMarker
 import com.risyadul.path.internal.store.PathDatabase
+import org.robolectric.RuntimeEnvironment
 import java.util.Random
 
 /** Runs scheduler work inline so tests can drive [Core] synchronously. */
@@ -47,6 +49,7 @@ internal class CoreHarness(
     val transport: HttpTransport,
     appVersion: String = "1.2.0",
     endpoint: String = "https://collector.example",
+    marker: OptOutMarker = OptOutMarker.at(RuntimeEnvironment.getApplication()),
 ) {
     var now = T0
     val scheduler = InlineScheduler()
@@ -72,6 +75,7 @@ internal class CoreHarness(
                 sdkName = "path-android",
                 sdkVersion = "0.1.0",
                 flushAtEvents = 3,
+                optOutMarker = marker,
             ),
         ).also(Core::start)
 

@@ -14,6 +14,7 @@ import com.risyadul.path.internal.event.SessionPolicy
 import com.risyadul.path.internal.json.JsonWriter
 import com.risyadul.path.internal.net.BatchUploader
 import com.risyadul.path.internal.store.EventStore
+import com.risyadul.path.internal.store.OptOutMarker
 import com.risyadul.path.internal.store.PathDatabase
 import com.risyadul.path.internal.store.StateStore
 
@@ -32,6 +33,7 @@ internal class CoreParts(
     val sdkName: String,
     val sdkVersion: String,
     val flushAtEvents: Int,
+    val optOutMarker: OptOutMarker,
 )
 
 /**
@@ -62,9 +64,12 @@ internal class Core(
     private var sinceFlush = 0
 
     fun start() {
+        // Read before anything else: an opt-out may have reached the marker but not the database.
+        val isMarkedOptedOut = parts.optOutMarker.isPresent
         val now = parts.clock()
         loadIdentity(now)
         isOptedIn = state.isOptedIn()
+        if (isMarkedOptedOut && isOptedIn) optOut()
         superProperties = state.superProperties()
         session = state.session()
         screen = state.screen()
@@ -199,6 +204,7 @@ internal class Core(
     }
 
     private fun optIn() {
+        parts.optOutMarker.set(false)
         if (isOptedIn) return
         isOptedIn = true
         state.write(state.optInEntry(true))
@@ -207,6 +213,8 @@ internal class Core(
     }
 
     private fun optOut() {
+        // Written first, so consent survives a database write that fails.
+        parts.optOutMarker.set(true)
         isOptedIn = false
         state.write(state.optInEntry(false))
         parts.events.clear()
