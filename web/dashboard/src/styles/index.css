@@ -202,3 +202,16 @@
   outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
+
+@keyframes path-progress {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(300%);
+  }
+}
+
+@utility animate-progress {
+  animation: path-progress 1100ms var(--ease-out) infinite;
+}

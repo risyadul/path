@@ -90,12 +90,18 @@ const rawLivePageSchema = z.looseObject({
  */
 export function decodeLivePage(body: unknown): LivePage {
   const page = rawLivePageSchema.parse(body)
-  const events: PathEvent[] = []
-  for (const candidate of page.events) {
-    const result = eventSchema.safeParse(candidate)
-    if (result.success) events.push(result.data)
-  }
-  return { ...page, events }
+  return { ...page, events: parseEach(eventSchema, page.events) }
+}
+
+/** The items that match `schema`; the rest are skipped, not fatal. */
+export function parseEach<T>(
+  schema: z.ZodMiniType<T>,
+  items: readonly unknown[],
+): T[] {
+  return items.flatMap((candidate) => {
+    const result = schema.safeParse(candidate)
+    return result.success ? [result.data] : []
+  })
 }
 
 export const projectSchema = z.looseObject({ id: z.string(), name: z.string() })

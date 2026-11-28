@@ -31,6 +31,10 @@ type ApiRequestOptions<T> = RequestInit & {
 export const DEFAULT_API_BASE = "/api/v1"
 export const CSRF_HEADER = "X-Path-CSRF"
 
+/** `/projects/{id}` with the ID encoded, the prefix of every project route. */
+export const projectPath = (projectId: string) =>
+  `/projects/${encodeURIComponent(projectId)}` as const
+
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"])
 
 let unauthorizedHandler: (() => void) | undefined
