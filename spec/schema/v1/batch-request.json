@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/risyadul/path/spec/schema/v1/batch-request.json",
+  "title": "Path ingestion envelope",
+  "description": "Validate this envelope before validating each events entry independently against event.json.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "sent_at", "batch_id", "events"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "sent_at": {
+      "$ref": "event.json#/$defs/dateTime",
+      "description": "Client time at batch send, used for clock-skew correction."
+    },
+    "batch_id": { "$ref": "event.json#/$defs/uuidV7" },
+    "events": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 2000
+    }
+  }
+}

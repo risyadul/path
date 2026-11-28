@@ -1,0 +1,29 @@
+{
+  "kill_switch": false,
+  "blocked_app_versions": [
+    "0.9.0"
+  ],
+  "replay": {
+    "enabled": true,
+    "sample_rate": 0.125,
+    "max_fps": 5,
+    "quality_wifi": "high",
+    "quality_cellular": "low",
+    "cellular_allowed": false
+  },
+  "masking_rules": [
+    {
+      "match": {
+        "class": "EditText"
+      },
+      "action": "mask"
+    },
+    {
+      "match": {
+        "selector": "[root]>LinearLayout:eq(0)>CardView:eq(0)#demoPickup",
+        "path_id": "demo.home.pickup"
+      },
+      "action": "unmask"
+    }
+  ]
+}

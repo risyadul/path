@@ -1,0 +1,47 @@
+{
+  "event_id": "019c9000-d100-7000-8000-000000000001",
+  "event": "Demo Shipment Created",
+  "type": "track",
+  "timestamp": "2026-11-28T04:08:00Z",
+  "anonymous_id": "c2b9e07a-928f-4125-ab13-bc76f8051ac3",
+  "user_id": null,
+  "session_id": "019c9000-d000-7000-8000-000000000001",
+  "properties": {
+    "": "value"
+  },
+  "screen": {
+    "name": "DemoHome",
+    "seq": 0,
+    "previous": null
+  },
+  "context": {
+    "app": {
+      "id": "example.path.demo",
+      "version": "1.2.0",
+      "build": "42"
+    },
+    "device": {
+      "model": "Demo Phone",
+      "manufacturer": "Example Devices",
+      "id": "d0b31259-5e22-4bc9-8c30-a11c4626aee5"
+    },
+    "os": {
+      "name": "Android",
+      "version": "16"
+    },
+    "screen": {
+      "width": 393.5,
+      "height": 852,
+      "density": 2.75
+    },
+    "network": {
+      "type": "wifi",
+      "carrier": ""
+    },
+    "locale": "id-ID",
+    "sdk": {
+      "name": "path-android",
+      "version": "1.0.0"
+    }
+  }
+}

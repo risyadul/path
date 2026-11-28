@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/risyadul/path/spec/schema/v1/config-response.json",
+  "title": "Path remote configuration",
+  "description": "SDKs ignore unknown fields except when applying the fail-closed masking rule behavior below.",
+  "$defs": {
+    "replayQuality": { "enum": ["low", "medium", "high"], "description": "SDKs fall back to low for unknown values." }
+  },
+  "type": "object",
+  "required": ["kill_switch", "blocked_app_versions", "replay", "masking_rules"],
+  "properties": {
+    "kill_switch": { "type": "boolean" },
+    "blocked_app_versions": {
+      "type": "array",
+      "uniqueItems": true,
+      "maxItems": 500,
+      "items": { "type": "string", "minLength": 1, "maxLength": 255 }
+    },
+    "replay": {
+      "type": "object",
+      "required": ["enabled", "sample_rate", "max_fps", "quality_wifi", "quality_cellular", "cellular_allowed"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "sample_rate": { "type": "number", "minimum": 0, "maximum": 1 },
+        "max_fps": { "type": "integer", "minimum": 1, "maximum": 5 },
+        "quality_wifi": { "$ref": "#/$defs/replayQuality" },
+        "quality_cellular": { "$ref": "#/$defs/replayQuality" },
+        "cellular_allowed": { "type": "boolean" }
+      }
+    },
+    "masking_rules": {
+      "type": "array",
+      "maxItems": 200,
+      "description": "The collector omits or rewrites rules unsupported by the requested SDK. SDKs treat unknown actions or match keys as mask, discard unmask rules with anything unknown, and always mask secure and password inputs. Count each mask-all fallback in path.config.masking_rule_fallback.",
+      "items": {
+        "type": "object",
+        "required": ["match", "action"],
+        "properties": {
+          "match": {
+            "type": "object",
+            "description": "An element must satisfy all supplied criteria.",
+            "additionalProperties": false,
+            "minProperties": 1,
+            "properties": {
+              "class": { "type": "string", "minLength": 1, "maxLength": 255 },
+              "path_id": { "type": "string", "minLength": 1, "maxLength": 255 },
+              "selector": { "type": "string", "minLength": 1, "maxLength": 255 }
+            }
+          },
+          "action": { "enum": ["mask", "unmask"] }
+        }
+      }
+    }
+  }
+}

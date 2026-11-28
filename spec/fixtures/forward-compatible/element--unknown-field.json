@@ -1,0 +1,30 @@
+{
+  "selector": "[root]>LinearLayout:eq(0)>CardView:eq(0)#demoPickup",
+  "nodes": [
+    {
+      "class": "CardView",
+      "res_id": "demoPickup",
+      "a11y_label": "Demo pickup",
+      "text": "Book demo pickup",
+      "index": 0
+    },
+    {
+      "class": "LinearLayout",
+      "res_id": null,
+      "a11y_label": null,
+      "text": null,
+      "index": 0
+    }
+  ],
+  "path_id": null,
+  "x_dp": 44.5,
+  "y_dp": 18,
+  "bounds": {
+    "x": -2.5,
+    "y": 120,
+    "w": 160.5,
+    "h": 64
+  },
+  "interaction": "tap",
+  "future_field": true
+}

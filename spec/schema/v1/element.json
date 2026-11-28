@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/risyadul/path/spec/schema/v1/element.json",
+  "title": "Path autocapture element",
+  "$defs": {
+    "node": {
+      "type": "object",
+      "required": ["class", "res_id", "a11y_label", "text", "index"],
+      "properties": {
+        "class": { "type": "string", "maxLength": 255 },
+        "res_id": { "type": ["string", "null"], "maxLength": 255 },
+        "a11y_label": { "type": ["string", "null"], "maxLength": 64 },
+        "text": true,
+        "index": { "type": "integer", "minimum": 0, "maximum": 10000 }
+      }
+    },
+    "nodeWithText": {
+      "$ref": "#/$defs/node",
+      "properties": { "text": { "type": ["string", "null"], "maxLength": 64 } }
+    }
+  },
+  "type": "object",
+  "required": ["selector", "nodes", "path_id", "x_dp", "y_dp", "bounds", "interaction"],
+  "properties": {
+    "selector": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "examples": ["[root]>LinearLayout:eq(0)>CardView:eq(0)#cvPickup"]
+    },
+    "nodes": {
+      "type": "array",
+      "description": "Target first, then ancestors from nearest to farthest. Only the first four entries may carry text.",
+      "maxItems": 30,
+      "prefixItems": [
+        { "$ref": "#/$defs/nodeWithText" },
+        { "$ref": "#/$defs/nodeWithText" },
+        { "$ref": "#/$defs/nodeWithText" },
+        { "$ref": "#/$defs/nodeWithText" }
+      ],
+      "items": {
+        "$ref": "#/$defs/node",
+        "properties": { "text": { "type": "null" } }
+      }
+    },
+    "path_id": {
+      "type": ["string", "null"],
+      "maxLength": 255,
+      "description": "Developer-assigned stable element ID."
+    },
+    "x_dp": { "type": "number", "minimum": -100000, "maximum": 100000, "description": "Horizontal position in dp relative to the target." },
+    "y_dp": { "type": "number", "minimum": -100000, "maximum": 100000, "description": "Vertical position in dp relative to the target." },
+    "bounds": {
+      "type": "object",
+      "description": "Target bounds in dp.",
+      "required": ["x", "y", "w", "h"],
+      "properties": {
+        "x": { "type": "number", "minimum": -100000, "maximum": 100000 },
+        "y": { "type": "number", "minimum": -100000, "maximum": 100000 },
+        "w": { "type": "number", "minimum": 0, "maximum": 100000 },
+        "h": { "type": "number", "minimum": 0, "maximum": 100000 }
+      }
+    },
+    "interaction": { "enum": ["tap", "long_press", "change", "scroll", "swipe"] }
+  }
+}

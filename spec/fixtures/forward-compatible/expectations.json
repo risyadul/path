@@ -1,0 +1,17 @@
+{
+  "batch-request--event-extension": {"location": "/events/0/context/sdk/extra", "keyword": "unevaluatedProperties"},
+  "element--unknown-field": {"location": "/future_field", "keyword": "unevaluatedProperties"},
+  "event--unexpected-top-level-field": {"location": "/schema_version", "keyword": "unevaluatedProperties"},
+  "event--unknown-context-app-field": {"location": "/context/app/future_field", "keyword": "unevaluatedProperties"},
+  "event--unknown-context-device-field": {"location": "/context/device/future_field", "keyword": "unevaluatedProperties"},
+  "event--unknown-context-field": {"location": "/context/future_field", "keyword": "unevaluatedProperties"},
+  "event--unknown-context-network-field": {"location": "/context/network/future_field", "keyword": "unevaluatedProperties"},
+  "event--unknown-context-os-field": {"location": "/context/os/future_field", "keyword": "unevaluatedProperties"},
+  "event--unknown-context-screen-field": {"location": "/context/screen/future_field", "keyword": "unevaluatedProperties"},
+  "event--unknown-context-sdk-field": {"location": "/context/sdk/future_field", "keyword": "unevaluatedProperties"},
+  "event--unknown-element-bounds-field": {"location": "/element/bounds/future_field", "keyword": "unevaluatedProperties"},
+  "event--unknown-element-field": {"location": "/element/future_field", "keyword": "unevaluatedProperties"},
+  "event--unknown-element-nodes-0-field": {"location": "/element/nodes/0/future_field", "keyword": "unevaluatedProperties"},
+  "event--unknown-network-field": {"location": "/network/future_field", "keyword": "unevaluatedProperties"},
+  "event--unknown-screen-field": {"location": "/screen/future_field", "keyword": "unevaluatedProperties"}
+}

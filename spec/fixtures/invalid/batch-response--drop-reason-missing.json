@@ -1,0 +1,13 @@
+{
+  "results": [
+    {
+      "event_id": "019c9000-d100-7000-8000-000000000001",
+      "status": "accepted",
+      "index": 0
+    },
+    {
+      "status": "drop",
+      "index": 1
+    }
+  ]
+}

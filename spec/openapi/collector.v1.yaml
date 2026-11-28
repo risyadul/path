@@ -1,0 +1,176 @@
+openapi: 3.1.0
+info:
+  title: Path Collector API
+  version: '1.0.0'
+paths:
+  /v1/batch:
+    post:
+      operationId: ingestBatch
+      summary: Ingest a batch of analytics events
+      description: |
+        The collector checks the 10 MB (10,000,000 bytes) uncompressed body limit
+        and the 2,000-event limit before schema validation. Exceeding either limit
+        returns HTTP 413. Malformed JSON or an invalid batch envelope returns
+        HTTP 400.
+
+        With a valid envelope, the collector validates each entry against the
+        [live event schema](../schema/v1/event.json) independently. SDKs truncate
+        free-form strings and property names before sending. The collector
+        truncates them before event validation and strips and counts unknown
+        structured fields before storage. SDK producer tests use the stricter
+        [conformance schema](../schema/v1/conformance/event.json).
+
+        An invalid event, including an unknown `type` or `interaction`, receives
+        a per-event `drop` result with a reason. Events larger than 1 MB
+        (1,000,000 bytes) uncompressed or dated more than one hour in the future
+        also receive `drop` with a reason. A JSON number token longer than 64
+        characters or with more than three exponent digits is invalid. The
+        reason identifies its JSON Pointer within the event. A number like this
+        in the envelope returns HTTP 400. Other events are processed independently.
+      security:
+        - WriteKey: []
+      parameters:
+        - name: Content-Encoding
+          in: header
+          description: Set to gzip for compressed JSON. Omit for plain JSON.
+          schema:
+            type: string
+            enum: [gzip]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ../schema/v1/batch-request.json
+      responses:
+        '200':
+          description: |
+            Exactly one result per input event, keyed by its zero-based `index`.
+            The `event_id` is optional. SDKs ignore unknown response fields.
+          content:
+            application/json:
+              schema:
+                $ref: ../schema/v1/batch-response.json
+        '400':
+          description: Malformed JSON or an invalid batch envelope.
+          content:
+            application/json:
+              schema:
+                $ref: ../schema/v1/error-response.json
+        '401':
+          description: Missing or invalid project write key.
+        '413':
+          description: The batch exceeds 10 MB uncompressed or contains more than 2,000 events.
+          content:
+            application/json:
+              schema:
+                $ref: ../schema/v1/error-response.json
+        '429':
+          description: Project write key rate limit exceeded.
+          headers:
+            Retry-After:
+              required: true
+              description: Delay in seconds before retrying the batch.
+              schema:
+                type: integer
+                minimum: 0
+          content:
+            application/json:
+              schema:
+                $ref: ../schema/v1/error-response.json
+  /v1/config:
+    get:
+      operationId: getConfig
+      summary: Read the project configuration
+      description: |
+        The collector omits or rewrites masking rules that the requested SDK
+        name and version do not support while preserving masking for sensitive
+        elements. The project, app_version, sdk_name, and sdk_version form the
+        cache key. ETags and conditional requests are scoped to this key.
+
+        SDKs ignore unknown response fields, including fields in `replay`, and
+        use `low` for unknown replay quality values. Discard any `unmask` rule
+        with an unknown field or match key. Treat any other rule with an unknown
+        action or match key as `mask`, applying the known match criteria. If a
+        mask rule has only unknown criteria, it masks all elements as a last
+        resort. SDKs count each mask-all fallback in
+        `path.config.masking_rule_fallback` when applying the config. Secure and
+        password inputs always stay masked, regardless of remote rules.
+      security:
+        - WriteKey: []
+      parameters:
+        - name: app_version
+          in: query
+          required: true
+          description: Version of the app running the SDK.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 255
+        - name: sdk_name
+          in: query
+          required: true
+          description: SDK name as sent in event context.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 255
+        - name: sdk_version
+          in: query
+          required: true
+          description: SDK version as sent in event context.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 255
+        - name: If-None-Match
+          in: header
+          description: ETag from a cached response for the same project, app_version, sdk_name, and sdk_version.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Current project configuration.
+          headers:
+            ETag:
+              required: true
+              description: Validator scoped to this project, app_version, sdk_name, and sdk_version.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: ../schema/v1/config-response.json
+        '304':
+          description: If-None-Match matches the current configuration for this cache key. The response has no body.
+          headers:
+            ETag:
+              required: true
+              description: Current configuration ETag for this cache key.
+              schema:
+                type: string
+        '400':
+          description: Missing or invalid app_version, sdk_name, or sdk_version.
+          content:
+            application/json:
+              schema:
+                $ref: ../schema/v1/error-response.json
+        '401':
+          description: Missing or invalid project write key.
+  /v1/replay:
+    post:
+      operationId: uploadReplay
+      summary: Reserved for session replay uploads in M4
+      security:
+        - WriteKey: []
+      responses:
+        '401':
+          description: Missing or invalid project write key.
+        '501':
+          description: Replay upload is reserved for M4.
+components:
+  securitySchemes:
+    WriteKey:
+      type: http
+      scheme: bearer
+      description: 'Project write key in the `Authorization: Bearer <write_key>` header.'

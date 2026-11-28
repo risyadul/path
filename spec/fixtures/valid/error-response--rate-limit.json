@@ -1,0 +1,4 @@
+{
+  "code": "rate_limited",
+  "message": "Retry after the indicated delay."
+}

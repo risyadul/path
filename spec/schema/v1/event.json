@@ -1,0 +1,152 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/risyadul/path/spec/schema/v1/event.json",
+  "title": "Path event",
+  "$defs": {
+    "dateTime": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?(Z|[+-]\\d{2}:\\d{2})(?![\\s\\S])"
+    },
+    "uuid": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(?![\\s\\S])"
+    },
+    "uuidV7": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-7[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}(?![\\s\\S])"
+    }
+  },
+  "type": "object",
+  "required": [
+    "event_id", "event", "type", "timestamp", "anonymous_id", "user_id",
+    "session_id", "properties", "screen", "context"
+  ],
+  "properties": {
+    "event_id": { "$ref": "#/$defs/uuidV7" },
+    "event": { "type": "string", "minLength": 1, "maxLength": 255 },
+    "type": { "enum": ["track", "screen", "autocapture", "identify", "alias", "network_error"] },
+    "timestamp": { "$ref": "#/$defs/dateTime", "description": "Client time at event capture." },
+    "anonymous_id": { "$ref": "#/$defs/uuid" },
+    "user_id": { "type": ["string", "null"], "maxLength": 255 },
+    "previous_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "description": "Previous identity linked to user_id by an alias event."
+    },
+    "session_id": { "$ref": "#/$defs/uuidV7" },
+    "properties": {
+      "type": "object",
+      "maxProperties": 254,
+      "propertyNames": { "minLength": 1, "maxLength": 255 },
+      "additionalProperties": { "type": "string", "maxLength": 255 }
+    },
+    "screen": {
+      "type": "object",
+      "required": ["name", "seq", "previous"],
+      "properties": {
+        "name": { "type": "string", "maxLength": 255 },
+        "seq": { "type": "integer", "minimum": 0, "maximum": 1000000000 },
+        "previous": { "type": ["string", "null"], "maxLength": 255 }
+      }
+    },
+    "context": {
+      "type": "object",
+      "required": ["app", "device", "os", "screen", "network", "locale", "sdk"],
+      "properties": {
+        "app": {
+          "type": "object",
+          "required": ["id", "version", "build"],
+          "properties": {
+            "id": { "type": "string", "maxLength": 255 },
+            "version": { "type": "string", "maxLength": 255 },
+            "build": { "type": "string", "maxLength": 255 }
+          }
+        },
+        "device": {
+          "type": "object",
+          "required": ["model", "manufacturer", "id"],
+          "properties": {
+            "model": { "type": "string", "maxLength": 255 },
+            "manufacturer": { "type": "string", "maxLength": 255 },
+            "id": {
+              "$ref": "#/$defs/uuid",
+              "description": "Generate a random UUID per install and replace it on reset(). Never use ANDROID_ID, IDFV, IDFA/GAID or any hardware ID."
+            }
+          }
+        },
+        "os": {
+          "type": "object",
+          "required": ["name", "version"],
+          "properties": {
+            "name": { "type": "string", "maxLength": 255 },
+            "version": { "type": "string", "maxLength": 255 }
+          }
+        },
+        "screen": {
+          "type": "object",
+          "required": ["width", "height", "density"],
+          "properties": {
+            "width": { "type": "number", "minimum": 0, "maximum": 100000 },
+            "height": { "type": "number", "minimum": 0, "maximum": 100000 },
+            "density": { "type": "number", "exclusiveMinimum": 0, "maximum": 100 }
+          }
+        },
+        "network": {
+          "type": "object",
+          "required": ["type", "carrier"],
+          "properties": {
+            "type": { "type": "string", "maxLength": 255 },
+            "carrier": { "type": "string", "maxLength": 255, "description": "Empty when unavailable." }
+          }
+        },
+        "locale": { "type": "string", "maxLength": 255 },
+        "sdk": {
+          "type": "object",
+          "required": ["name", "version"],
+          "properties": {
+            "name": { "type": "string", "maxLength": 255 },
+            "version": { "type": "string", "maxLength": 255 }
+          }
+        }
+      }
+    },
+    "network": {
+      "type": "object",
+      "required": ["method", "path", "status", "duration_ms"],
+      "properties": {
+        "method": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "path": {
+          "type": "string",
+          "pattern": "^/(?!/)[^?#\\s]*(?![\\s\\S])",
+          "maxLength": 1024,
+          "description": "Send a route template or redact IDs, email addresses and tokens from the path. Strip the query string and fragment."
+        },
+        "status": { "type": "integer", "minimum": 400, "maximum": 599 },
+        "duration_ms": { "type": "number", "minimum": 0, "maximum": 3600000 }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "type": { "const": "autocapture" } }, "required": ["type"] },
+      "then": { "required": ["element"], "properties": { "element": { "$ref": "element.json" } } },
+      "else": { "properties": { "element": false } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "network_error" } }, "required": ["type"] },
+      "then": { "required": ["network"] }
+    },
+    {
+      "if": { "properties": { "type": { "enum": ["identify", "alias"] } }, "required": ["type"] },
+      "then": {
+        "properties": { "user_id": { "type": "string", "minLength": 1 } },
+        "if": { "properties": { "type": { "const": "alias" } } },
+        "then": { "required": ["previous_id"] }
+      }
+    }
+  ]
+}

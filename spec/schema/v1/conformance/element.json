@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/risyadul/path/spec/schema/v1/conformance/element.json",
+  "title": "Path SDK element conformance",
+  "$ref": "../element.json",
+  "allOf": [{ "$ref": "#/$defs/knownFields" }],
+  "$defs": {
+    "knownFields": {
+      "properties": {
+        "selector": true,
+        "nodes": {
+          "items": {
+            "properties": { "class": true, "res_id": true, "a11y_label": true, "text": true, "index": true },
+            "unevaluatedProperties": false
+          }
+        },
+        "path_id": true,
+        "x_dp": true,
+        "y_dp": true,
+        "bounds": {
+          "properties": { "x": true, "y": true, "w": true, "h": true },
+          "unevaluatedProperties": false
+        },
+        "interaction": true
+      },
+      "unevaluatedProperties": false
+    }
+  }
+}

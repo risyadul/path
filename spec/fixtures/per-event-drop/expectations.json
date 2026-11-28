@@ -1,0 +1,11 @@
+{
+  "batch-request--65-character-number": {"index": 1, "location": "/element/nodes/0/index", "keyword": "numberToken"},
+  "batch-request--negative-exponent": {"index": 1, "location": "/element/nodes/0/index", "keyword": "numberToken"},
+  "batch-request--nested-empty-property-name": {"index": 1, "location": "/properties", "property": "", "keyword": "propertyNames/minLength"},
+  "batch-request--nested-event-name-empty": {"index": 1, "location": "/event", "keyword": "minLength"},
+  "batch-request--nested-invalid-type": {"index": 1, "location": "/type", "keyword": "enum"},
+  "batch-request--nested-unknown-interaction": {"index": 1, "location": "/element/interaction", "keyword": "enum"},
+  "batch-request--nested-unrepresentable-duration": {"index": 1, "location": "/network/duration_ms", "keyword": "numberToken"},
+  "batch-request--nonobject-event": {"index": 1, "location": "", "keyword": "type"},
+  "batch-request--positive-exponent": {"index": 1, "location": "/element/nodes/0/index", "keyword": "numberToken"}
+}

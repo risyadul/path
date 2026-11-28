@@ -1,0 +1,9 @@
+{
+  "results": [
+    {
+      "index": 0,
+      "event_id": "opaque-demo",
+      "status": "retry"
+    }
+  ]
+}

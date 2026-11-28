@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/risyadul/path/spec/schema/v1/conformance/event.json",
+  "title": "Path SDK event conformance",
+  "$ref": "../event.json",
+  "allOf": [
+    {
+      "properties": {
+        "event_id": true,
+        "event": true,
+        "type": true,
+        "timestamp": true,
+        "anonymous_id": true,
+        "user_id": true,
+        "previous_id": true,
+        "session_id": true,
+        "properties": true,
+        "screen": {
+          "properties": { "name": true, "seq": true, "previous": true },
+          "unevaluatedProperties": false
+        },
+        "context": {
+          "properties": {
+            "app": {
+              "properties": { "id": true, "version": true, "build": true },
+              "unevaluatedProperties": false
+            },
+            "device": {
+              "properties": { "model": true, "manufacturer": true, "id": true },
+              "unevaluatedProperties": false
+            },
+            "os": {
+              "properties": { "name": true, "version": true },
+              "unevaluatedProperties": false
+            },
+            "screen": {
+              "properties": { "width": true, "height": true, "density": true },
+              "unevaluatedProperties": false
+            },
+            "network": {
+              "properties": { "type": true, "carrier": true },
+              "unevaluatedProperties": false
+            },
+            "locale": true,
+            "sdk": {
+              "properties": { "name": true, "version": true },
+              "unevaluatedProperties": false
+            }
+          },
+          "unevaluatedProperties": false
+        },
+        "element": { "$ref": "element.json#/$defs/knownFields" },
+        "network": {
+          "properties": { "method": true, "path": true, "status": true, "duration_ms": true },
+          "unevaluatedProperties": false
+        }
+      },
+      "unevaluatedProperties": false
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "results": [
+    {
+      "index": 0,
+      "event_id": "019c9000-d100-7000-8000-000000000001",
+      "status": "accepted"
+    },
+    {
+      "index": 1,
+      "status": "drop",
+      "reason": "invalid_event_name"
+    },
+    {
+      "index": 2,
+      "event_id": "019c9000-d100-7000-8000-000000000002",
+      "status": "accepted"
+    }
+  ]
+}

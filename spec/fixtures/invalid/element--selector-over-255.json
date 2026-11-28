@@ -1,0 +1,50 @@
+{
+  "selector": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+  "nodes": [
+    {
+      "class": "DemoView",
+      "res_id": null,
+      "a11y_label": null,
+      "text": "Text",
+      "index": 0
+    },
+    {
+      "class": "DemoView",
+      "res_id": null,
+      "a11y_label": null,
+      "text": "Text",
+      "index": 0
+    },
+    {
+      "class": "DemoView",
+      "res_id": null,
+      "a11y_label": null,
+      "text": "Text",
+      "index": 0
+    },
+    {
+      "class": "DemoView",
+      "res_id": null,
+      "a11y_label": null,
+      "text": "界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界",
+      "index": 0
+    },
+    {
+      "class": "DemoView",
+      "res_id": null,
+      "a11y_label": "界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界",
+      "text": null,
+      "index": 0
+    }
+  ],
+  "path_id": null,
+  "x_dp": 44.5,
+  "y_dp": 18,
+  "bounds": {
+    "x": -2.5,
+    "y": 120,
+    "w": 160.5,
+    "h": 64
+  },
+  "interaction": "tap"
+}

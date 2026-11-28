@@ -1,0 +1,9 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/risyadul/path/spec/schema/v1/conformance/batch-request.json",
+  "title": "Path SDK batch conformance",
+  "$ref": "../batch-request.json",
+  "properties": {
+    "events": { "items": { "$ref": "event.json" } }
+  }
+}
