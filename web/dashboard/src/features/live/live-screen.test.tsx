@@ -165,6 +165,26 @@ describe("Live events screen", () => {
     expect(
       within(detail).getByRole("link", { name: "Watch session" }),
     ).toHaveAttribute("href", `/replays/${tap.session_id}?project=p1`)
+    const define = within(detail).getByRole("link", {
+      name: "Define from this tap",
+    })
+    const draft = JSON.parse(
+      new URL(define.getAttribute("href") ?? "", "http://x").searchParams.get(
+        "draft",
+      ) ?? "null",
+    ) as unknown
+    expect(draft).toEqual({
+      name: "Tap · Pay now · Checkout",
+      rule: {
+        version: 1,
+        match: "all",
+        conditions: [
+          { field: "event", op: "eq", value: "Tapped “Pay now”" },
+          { field: "screen_name", op: "eq", value: "Checkout" },
+          { field: "element_path_id", op: "eq", value: "checkout.pay" },
+        ],
+      },
+    })
 
     // Keyboard: Enter collapses, arrows move between rows.
     row.focus()

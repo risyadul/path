@@ -28,7 +28,9 @@ const destinations = [
 
 const placeholders = destinations.filter(
   ([label]) =>
-    !["Live", "Insights", "Funnels", "Retention", "Users"].includes(label),
+    !["Live", "Insights", "Funnels", "Retention", "Users", "Data"].includes(
+      label,
+    ),
 )
 
 const detailDestinations = [["Replay", "/replays/example", "Replays"]] as const

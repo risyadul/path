@@ -1,3 +1,4 @@
+import { nameFromEvent, ruleFromEvent } from "@/features/data/rule"
 import type { PathEvent } from "@/lib/api/schemas"
 import { Link } from "@tanstack/react-router"
 import { CopyButton } from "./copy-button"
@@ -143,7 +144,21 @@ export function EventDetail({ event }: { event: PathEvent }) {
             </span>
           </span>
         ) : null}
-        <span className="ml-auto flex gap-4 font-medium">
+        <span className="ml-auto flex flex-wrap gap-4 font-medium">
+          {event.type === "autocapture" && event.element ? (
+            <Link
+              to="/data"
+              search={{
+                draft: {
+                  name: nameFromEvent(event),
+                  rule: ruleFromEvent(event),
+                },
+              }}
+              className="underline decoration-rule-strong underline-offset-[3px] hover:decoration-current"
+            >
+              Define from this tap
+            </Link>
+          ) : null}
           <Link
             to="/users/$userId"
             params={{ userId: event.person_id }}
