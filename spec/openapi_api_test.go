@@ -102,6 +102,53 @@ func TestAPIOpenAPIRejectsInvalidEvents(t *testing.T) {
 	}
 }
 
+func TestAPIOpenAPIRejectsInvalidQueries(t *testing.T) {
+	const base = specBaseURL + apiOpenAPIFile
+	compiler := jsonschema.NewCompiler()
+	compiler.DefaultDraft(jsonschema.Draft2020)
+	compiler.AssertFormat()
+	if err := compiler.AddResource(base, apiOpenAPIJSON(t)); err != nil {
+		t.Fatal(err)
+	}
+	const series = `"series":[{"event":"a","measure":"total"}]`
+	tests := map[string][]string{
+		"InsightsRequest": {
+			`{"date_from":"2026-11-01","date_to":"2026-11-29","granularity":"month",` + series + `}`,
+			`{"date_from":"2026-11-01","date_to":"2026-11-29","granularity":"day","series":[]}`,
+			`{"date_from":"11/01/2026","date_to":"2026-11-29","granularity":"day",` + series + `}`,
+			`{"date_from":"2026-11-01","date_to":"2026-11-29","granularity":"day",` + series +
+				`,"filters":[{"kind":"context","key":"plan","op":"gt"}]}`,
+		},
+		"FunnelRequest": {
+			`{"date_from":"2026-11-01","date_to":"2026-11-29","steps":[{"event":"a"}],"window_seconds":60}`,
+			`{"date_from":"2026-11-01","date_to":"2026-11-29","steps":[{"event":"a"},{"event":"b"}],"window_seconds":0}`,
+		},
+		"RetentionRequest": {
+			`{"date_from":"2026-11-01","date_to":"2026-11-29","start_event":"a","return_event":"b","period":"month","periods":4}`,
+		},
+		"SavedReportInput": {
+			`{"name":"","kind":"insights","query":{}}`,
+			`{"name":"x","kind":"heatmaps","query":{}}`,
+			`{"name":"x","kind":"insights","query":"day"}`,
+		},
+	}
+	for name, bodies := range tests {
+		schema, err := compiler.Compile(base + "#/components/schemas/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, body := range bodies {
+			value, err := jsonschema.UnmarshalJSON(strings.NewReader(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if schema.Validate(value) == nil {
+				t.Errorf("%s accepted %s", name, body)
+			}
+		}
+	}
+}
+
 func apiOpenAPIJSON(t *testing.T) map[string]any {
 	t.Helper()
 	// Round-trip through JSON so YAML integers become the numbers the validator expects.

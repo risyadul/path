@@ -95,18 +95,22 @@ paths:
   /api/v1/projects/{projectId}/events/live:
     get:
       operationId: listLiveEvents
-      summary: Newest events, for polling the Live view
+      summary: Recent events, for polling the Live view
       description: |
         Without `after`, returns the newest events received in the last 24
-        hours. With `after`, returns only events received strictly after that
-        cursor, newest first, still bounded by the last 24 hours. When more
-        than `limit` new events exist, the oldest of them are skipped.
+        hours, newest first, and `next_cursor` points at the newest one.
 
-        Clients poll every few seconds with the previous `next_cursor`. A
-        retried delivery of an already-seen event can appear again with a later
-        `received_at`; deduplicate by `event_id`. Properties larger than 32 KiB
-        are replaced by `{}` with `properties_truncated: true`; fetch the event
-        to read them.
+        With `after`, returns events received after the cursor minus a 5 s
+        overlap window, oldest first by (`received_at`, `event_id`), still
+        bounded by the last 24 hours. The overlap re-sends events that became
+        visible late; events newer than the cursor take every slot they need
+        first, so a poll always moves forward. `next_cursor` is the cursor of
+        the newest returned event that is newer than `after`, otherwise `after`
+        itself. Clients poll every few seconds with the previous `next_cursor`
+        and deduplicate by `event_id`.
+
+        Properties larger than 32 KiB are replaced by `{}` with
+        `properties_truncated: true`; fetch the event to read them.
       parameters:
         - $ref: '#/components/parameters/ProjectId'
         - name: after
@@ -124,7 +128,7 @@ paths:
             default: 100
       responses:
         '200':
-          description: Events, newest first.
+          description: Events, newest first without `after`, oldest first with it.
           content:
             application/json:
               schema:
@@ -166,6 +170,412 @@ paths:
           $ref: '#/components/responses/NotFound'
         '503':
           $ref: '#/components/responses/Unavailable'
+  /api/v1/projects/{projectId}/event-names:
+    get:
+      operationId: listEventNames
+      summary: Event names for pickers
+      description: |
+        Names seen in the last 90 days, most frequent in the last 30 days
+        first. `count_30d` counts distinct event IDs approximately.
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - name: search
+          in: query
+          description: Case-insensitive substring of the event name.
+          schema:
+            type: string
+            maxLength: 255
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 50
+      responses:
+        '200':
+          description: Event names.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventNames'
+        '400':
+          $ref: '#/components/responses/InvalidQuery'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/QueryTooExpensive'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /api/v1/projects/{projectId}/property-keys:
+    get:
+      operationId: listPropertyKeys
+      summary: Filter and breakdown keys for pickers
+      description: |
+        Event property keys sampled from up to 10,000 events of the last 30
+        days (of one event name when `event` is set), most common first,
+        followed by every context key.
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - name: event
+          in: query
+          schema:
+            type: string
+            maxLength: 255
+      responses:
+        '200':
+          description: Keys.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PropertyKeys'
+        '400':
+          $ref: '#/components/responses/InvalidQuery'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/QueryTooExpensive'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /api/v1/projects/{projectId}/insights:
+    post:
+      operationId: queryInsights
+      summary: Event counts, uniques or per-user averages over time
+      description: |
+        Dates are whole UTC days, `date_to` inclusive. Ranges span at most
+        366 days, or 31 days with hourly granularity. Weeks start on Monday,
+        so the first weekly point can precede `date_from`. Points are dense:
+        every bucket in the range is present, zero when empty.
+
+        `uniques` counts resolved persons (identity merges applied) and
+        `per_user` is total / uniques. `total` is over the whole range, so for
+        uniques it is not the sum of the points. A breakdown returns one series
+        per value for the ten values with the most events, then `$other` for
+        the rest; events without the key are grouped as `$none`. `compare`
+        repeats every series for the previous period of equal length.
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InsightsRequest'
+      responses:
+        '200':
+          description: Series.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InsightsResponse'
+        '400':
+          $ref: '#/components/responses/InvalidQuery'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/CsrfRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/QueryTooExpensive'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /api/v1/projects/{projectId}/funnels:
+    post:
+      operationId: queryFunnel
+      summary: Ordered conversion funnel by resolved person
+      description: |
+        Counts persons whose first step falls in the date range and who then
+        did each later step, in order, within `window_seconds` of that first
+        step (ClickHouse `windowFunnel`, default mode: other events may occur
+        in between). Later steps may fall after `date_to`. Conversions are 0
+        to 1. `median_seconds_from_previous` is the median time between the
+        previous step and this one over the persons who reached it, from the
+        matched sequence; null for the first step or when nobody reached it.
+        A breakdown attributes each person to the value on their first entry
+        and returns the ten largest values plus `$other`.
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FunnelRequest'
+      responses:
+        '200':
+          description: Funnel steps.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FunnelResponse'
+        '400':
+          $ref: '#/components/responses/InvalidQuery'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/CsrfRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/QueryTooExpensive'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /api/v1/projects/{projectId}/retention:
+    post:
+      operationId: queryRetention
+      summary: Cohort retention by resolved person
+      description: |
+        Each person joins the cohort of the period (UTC day, or ISO week
+        starting Monday) of their first `start_event` in the range.
+        `values[k]` counts cohort members who did `return_event` in period k
+        after the cohort period (k = 0 is the cohort period itself, so a
+        return event equal to the start event makes `values[0]` the cohort
+        size). Every period in the range is listed, empty ones included.
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RetentionRequest'
+      responses:
+        '200':
+          description: Cohorts, oldest first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RetentionResponse'
+        '400':
+          $ref: '#/components/responses/InvalidQuery'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/CsrfRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/QueryTooExpensive'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /api/v1/projects/{projectId}/persons:
+    get:
+      operationId: listPersons
+      summary: Resolved persons, most recently active first
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - name: search
+          in: query
+          description: A user ID prefix (case-sensitive) or an exact anonymous ID.
+          schema:
+            type: string
+            maxLength: 255
+        - name: cursor
+          in: query
+          description: Opaque cursor from a previous `next_cursor`.
+          schema:
+            type: string
+            maxLength: 128
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+      responses:
+        '200':
+          description: One page of persons.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Persons'
+        '400':
+          description: Invalid `search` or `limit` (`invalid_request`) or `cursor` (`invalid_cursor`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/QueryTooExpensive'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /api/v1/projects/{projectId}/persons/{personId}:
+    get:
+      operationId: getPerson
+      summary: One resolved person
+      description: |
+        A person ID that was merged into another person returns that
+        canonical person. `properties` are those of the person's latest
+        `identify` event, and `last_context` is the context of their latest
+        event.
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - $ref: '#/components/parameters/PersonId'
+      responses:
+        '200':
+          description: The person.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Person'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/QueryTooExpensive'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /api/v1/projects/{projectId}/persons/{personId}/events:
+    get:
+      operationId: listPersonEvents
+      summary: A resolved person's events, newest first
+      description: Events of every person merged into this one. `person_id` is the canonical person.
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - $ref: '#/components/parameters/PersonId'
+        - name: before
+          in: query
+          description: Opaque cursor from a previous `next_cursor`.
+          schema:
+            type: string
+            maxLength: 128
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 100
+      responses:
+        '200':
+          description: One page of events.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PersonEvents'
+        '400':
+          description: Invalid `limit` (`invalid_request`) or `before` (`invalid_cursor`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/QueryTooExpensive'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /api/v1/projects/{projectId}/reports:
+    get:
+      operationId: listReports
+      summary: Saved reports, most recently updated first
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+      responses:
+        '200':
+          description: Every saved report of the project (at most 1,000).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SavedReports'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      operationId: createReport
+      summary: Save a report
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SavedReportInput'
+      responses:
+        '201':
+          description: The saved report.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SavedReport'
+        '400':
+          $ref: '#/components/responses/InvalidQuery'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/CsrfRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: The project already holds 1,000 reports (`report_limit`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/v1/projects/{projectId}/reports/{reportId}:
+    put:
+      operationId: updateReport
+      summary: Replace a report's name, kind and query
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - $ref: '#/components/parameters/ReportId'
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SavedReportInput'
+      responses:
+        '200':
+          description: The updated report.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SavedReport'
+        '400':
+          $ref: '#/components/responses/InvalidQuery'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/CsrfRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      operationId: deleteReport
+      summary: Delete a report
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - $ref: '#/components/parameters/ReportId'
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '204':
+          description: Deleted.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/CsrfRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
 components:
   securitySchemes:
     SessionCookie:
@@ -182,6 +592,20 @@ components:
         const: '1'
     ProjectId:
       name: projectId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    PersonId:
+      name: personId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ReportId:
+      name: reportId
       in: path
       required: true
       schema:
@@ -208,6 +632,20 @@ components:
             $ref: '#/components/schemas/Error'
     NotFound:
       description: Unknown project, project without membership, or unknown event (`not_found`).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    InvalidQuery:
+      description: The query or body is not valid (`invalid_request`); `message` names the field.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    QueryTooExpensive:
+      description: |
+        The query hit the API's time (10 s), memory or result-size limit
+        (`query_too_expensive`). Narrow the date range, filters or breakdown.
       content:
         application/json:
           schema:
@@ -292,7 +730,7 @@ components:
           items:
             $ref: '#/components/schemas/Event'
         next_cursor:
-          description: Cursor of the newest returned event, or the incoming cursor when none was returned. Null on a first request with no events.
+          description: Cursor to pass as `after` on the next poll. Null on a first request with no events.
           type: [string, 'null']
       examples:
         - events: []
@@ -505,3 +943,482 @@ components:
           type: [integer, 'null']
         duration_ms:
           $ref: '#/components/schemas/NullableNumber'
+    ContextKey:
+      type: string
+      enum: [app_version, os_name, os_version, device_model, device_manufacturer, network_type, locale, screen_name, sdk_version]
+    PropertyKey:
+      description: An event property key (`kind` property) or a context key (`kind` context).
+      type: string
+      minLength: 1
+      maxLength: 255
+    Filter:
+      type: object
+      required: [kind, key, op]
+      description: |
+        Property values are compared as strings. `neq` and `not_contains`
+        also match events without the key. `value` is required for every op
+        except `set` and `not_set`, and must not be empty for `contains` and
+        `not_contains`. `contains` ignores case.
+      properties:
+        kind:
+          type: string
+          enum: [property, context]
+        key:
+          $ref: '#/components/schemas/PropertyKey'
+        op:
+          type: string
+          enum: [eq, neq, contains, not_contains, set, not_set]
+        value:
+          type: string
+          maxLength: 1024
+      examples:
+        - {kind: context, key: os_name, op: eq, value: Android}
+        - {kind: property, key: plan, op: set}
+    Filters:
+      type: array
+      maxItems: 20
+      items:
+        $ref: '#/components/schemas/Filter'
+    Breakdown:
+      type: object
+      required: [kind, key]
+      properties:
+        kind:
+          type: string
+          enum: [property, context]
+        key:
+          $ref: '#/components/schemas/PropertyKey'
+    EventName:
+      type: string
+      minLength: 1
+      maxLength: 255
+    QueryDate:
+      description: A UTC day, YYYY-MM-DD, from 2000-01-01 to 2099-12-31.
+      type: string
+      format: date
+    EventNames:
+      type: object
+      required: [names]
+      properties:
+        names:
+          type: array
+          items:
+            type: object
+            required: [event, type, count_30d, last_seen]
+            properties:
+              event:
+                type: string
+              type:
+                type: string
+              count_30d:
+                type: integer
+                minimum: 0
+              last_seen:
+                type: string
+                format: date-time
+      examples:
+        - names:
+            - {event: Order Created, type: track, count_30d: 1204, last_seen: '2026-11-29T08:15:02.120Z'}
+    PropertyKeys:
+      type: object
+      required: [keys]
+      properties:
+        keys:
+          type: array
+          items:
+            type: object
+            required: [key, kind]
+            properties:
+              key:
+                type: string
+              kind:
+                type: string
+                enum: [property, context]
+      examples:
+        - keys:
+            - {key: plan, kind: property}
+            - {key: os_name, kind: context}
+    InsightsRequest:
+      type: object
+      required: [date_from, date_to, granularity, series]
+      properties:
+        date_from:
+          $ref: '#/components/schemas/QueryDate'
+        date_to:
+          $ref: '#/components/schemas/QueryDate'
+        granularity:
+          type: string
+          enum: [hour, day, week]
+        series:
+          type: array
+          minItems: 1
+          maxItems: 5
+          items:
+            type: object
+            required: [event, measure]
+            properties:
+              event:
+                $ref: '#/components/schemas/EventName'
+              measure:
+                type: string
+                enum: [total, uniques, per_user]
+              filters:
+                $ref: '#/components/schemas/Filters'
+        breakdown:
+          oneOf:
+            - type: 'null'
+            - $ref: '#/components/schemas/Breakdown'
+        filters:
+          $ref: '#/components/schemas/Filters'
+        compare:
+          type: boolean
+          default: false
+      examples:
+        - date_from: '2026-11-01'
+          date_to: '2026-11-29'
+          granularity: day
+          series:
+            - {event: Order Created, measure: uniques, filters: []}
+          breakdown: {kind: property, key: plan}
+          filters:
+            - {kind: context, key: os_name, op: eq, value: Android}
+          compare: true
+    InsightsSeries:
+      type: object
+      required: [label, event, measure, breakdown_value, total, points]
+      properties:
+        label:
+          type: string
+        event:
+          type: string
+        measure:
+          type: string
+          enum: [total, uniques, per_user]
+        breakdown_value:
+          description: Null without a breakdown. `$other` holds values outside the top ten, `$none` events without the key.
+          $ref: '#/components/schemas/NullableString'
+        total:
+          type: number
+        points:
+          type: array
+          items:
+            type: object
+            required: [t, v]
+            properties:
+              t:
+                description: Bucket start (UTC).
+                type: string
+                format: date-time
+              v:
+                type: number
+    InsightsResponse:
+      type: object
+      required: [series, compare]
+      properties:
+        series:
+          type: array
+          items:
+            $ref: '#/components/schemas/InsightsSeries'
+        compare:
+          description: The same series for the previous period, or null without `compare`.
+          oneOf:
+            - type: 'null'
+            - type: array
+              items:
+                $ref: '#/components/schemas/InsightsSeries'
+      examples:
+        - series:
+            - label: Order Created
+              event: Order Created
+              measure: total
+              breakdown_value: null
+              total: 3
+              points:
+                - {t: '2026-11-02T00:00:00Z', v: 2}
+                - {t: '2026-11-03T00:00:00Z', v: 1}
+          compare: null
+    FunnelRequest:
+      type: object
+      required: [date_from, date_to, steps, window_seconds]
+      properties:
+        date_from:
+          $ref: '#/components/schemas/QueryDate'
+        date_to:
+          $ref: '#/components/schemas/QueryDate'
+        steps:
+          type: array
+          minItems: 2
+          maxItems: 10
+          items:
+            type: object
+            required: [event]
+            properties:
+              event:
+                $ref: '#/components/schemas/EventName'
+              filters:
+                $ref: '#/components/schemas/Filters'
+        window_seconds:
+          type: integer
+          minimum: 1
+          maximum: 7776000
+        breakdown:
+          oneOf:
+            - type: 'null'
+            - $ref: '#/components/schemas/Breakdown'
+        filters:
+          $ref: '#/components/schemas/Filters'
+      examples:
+        - date_from: '2026-11-01'
+          date_to: '2026-11-29'
+          steps:
+            - {event: App Opened}
+            - {event: Product Viewed}
+            - {event: Order Created}
+          window_seconds: 86400
+          breakdown: null
+          filters: []
+    FunnelStep:
+      type: object
+      required: [event, count, conversion_from_first, conversion_from_previous, median_seconds_from_previous]
+      properties:
+        event:
+          type: string
+        count:
+          type: integer
+          minimum: 0
+        conversion_from_first:
+          type: number
+          minimum: 0
+          maximum: 1
+        conversion_from_previous:
+          type: number
+          minimum: 0
+          maximum: 1
+        median_seconds_from_previous:
+          $ref: '#/components/schemas/NullableNumber'
+    FunnelResponse:
+      type: object
+      required: [steps, breakdowns]
+      properties:
+        steps:
+          type: array
+          items:
+            $ref: '#/components/schemas/FunnelStep'
+        breakdowns:
+          oneOf:
+            - type: 'null'
+            - type: array
+              items:
+                type: object
+                required: [value, steps]
+                properties:
+                  value:
+                    type: string
+                  steps:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/FunnelStep'
+      examples:
+        - steps:
+            - {event: App Opened, count: 8, conversion_from_first: 1, conversion_from_previous: 1, median_seconds_from_previous: null}
+            - {event: Product Viewed, count: 7, conversion_from_first: 0.875, conversion_from_previous: 0.875, median_seconds_from_previous: 600}
+          breakdowns: null
+    RetentionRequest:
+      type: object
+      required: [date_from, date_to, start_event, return_event, period, periods]
+      properties:
+        date_from:
+          $ref: '#/components/schemas/QueryDate'
+        date_to:
+          $ref: '#/components/schemas/QueryDate'
+        start_event:
+          $ref: '#/components/schemas/EventName'
+        return_event:
+          $ref: '#/components/schemas/EventName'
+        period:
+          type: string
+          enum: [day, week]
+        periods:
+          description: 1 to 90 for days, 1 to 52 for weeks.
+          type: integer
+          minimum: 1
+          maximum: 90
+        filters:
+          $ref: '#/components/schemas/Filters'
+      examples:
+        - {date_from: '2026-11-02', date_to: '2026-11-29', start_event: Signed Up, return_event: App Opened, period: week, periods: 4, filters: []}
+    RetentionResponse:
+      type: object
+      required: [cohorts]
+      properties:
+        cohorts:
+          type: array
+          items:
+            type: object
+            required: [start, size, values]
+            properties:
+              start:
+                type: string
+                format: date
+              size:
+                type: integer
+                minimum: 0
+              values:
+                type: array
+                items:
+                  type: integer
+                  minimum: 0
+      examples:
+        - cohorts:
+            - {start: '2026-11-02', size: 5, values: [5, 0]}
+            - {start: '2026-11-09', size: 3, values: [2, 1]}
+    PersonSummary:
+      type: object
+      required: [person_id, user_id, first_seen, last_seen, event_count]
+      properties:
+        person_id:
+          type: string
+          format: uuid
+        user_id:
+          description: The latest user ID seen for the person.
+          $ref: '#/components/schemas/NullableString'
+        first_seen:
+          type: string
+          format: date-time
+        last_seen:
+          type: string
+          format: date-time
+        event_count:
+          type: integer
+          minimum: 0
+    Persons:
+      type: object
+      required: [persons, next_cursor]
+      properties:
+        persons:
+          type: array
+          items:
+            $ref: '#/components/schemas/PersonSummary'
+        next_cursor:
+          description: Cursor of the next page, or null on the last page.
+          $ref: '#/components/schemas/NullableString'
+      examples:
+        - persons:
+            - person_id: 00000000-0000-4000-8000-000000000007
+              user_id: u7
+              first_seen: '2026-11-11T07:00:00.000Z'
+              last_seen: '2026-11-12T09:00:00.000Z'
+              event_count: 5
+          next_cursor: null
+    Person:
+      type: object
+      required: [person_id, user_id, anonymous_ids, first_seen, last_seen, event_count, properties, last_context]
+      properties:
+        person_id:
+          type: string
+          format: uuid
+        user_id:
+          $ref: '#/components/schemas/NullableString'
+        anonymous_ids:
+          description: Up to 100 anonymous IDs of the person and every person merged into it.
+          type: array
+          maxItems: 100
+          items:
+            type: string
+            format: uuid
+        first_seen:
+          type: string
+          format: date-time
+        last_seen:
+          type: string
+          format: date-time
+        event_count:
+          type: integer
+          minimum: 0
+        properties:
+          type: object
+        last_context:
+          $ref: '#/components/schemas/EventContext'
+      examples:
+        - person_id: 00000000-0000-4000-8000-000000000007
+          user_id: u7
+          anonymous_ids: [10000000-0000-4000-8000-000000000007]
+          first_seen: '2026-11-11T07:00:00.000Z'
+          last_seen: '2026-11-12T09:00:00.000Z'
+          event_count: 5
+          properties: {email_domain: example.com}
+          last_context:
+            app: {version: 5.2.0, build: null}
+            os: {name: Android, version: null}
+            device: {model: null, manufacturer: null}
+            network: {type: null, carrier: null}
+            locale: null
+            sdk: {name: path-android, version: null}
+    PersonEvents:
+      type: object
+      required: [events, next_cursor]
+      properties:
+        events:
+          type: array
+          maxItems: 200
+          items:
+            $ref: '#/components/schemas/Event'
+        next_cursor:
+          description: Pass as `before` for older events; null on the last page.
+          $ref: '#/components/schemas/NullableString'
+      examples:
+        - events: []
+          next_cursor: null
+    SavedReportInput:
+      type: object
+      required: [name, kind, query]
+      properties:
+        name:
+          description: Trimmed; 1 to 200 characters.
+          type: string
+          minLength: 1
+          maxLength: 200
+        kind:
+          type: string
+          enum: [insights, funnels, retention]
+        query:
+          description: The dashboard's query state, stored as given (at most 32 KiB) and validated when it runs.
+          type: object
+      examples:
+        - {name: Weekly orders, kind: insights, query: {granularity: week}}
+    SavedReport:
+      type: object
+      required: [id, name, kind, query, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        kind:
+          type: string
+          enum: [insights, funnels, retention]
+        query:
+          type: object
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    SavedReports:
+      type: object
+      required: [reports]
+      properties:
+        reports:
+          type: array
+          items:
+            $ref: '#/components/schemas/SavedReport'
+      examples:
+        - reports:
+            - id: 44444444-4444-4444-8444-000000000001
+              name: Weekly orders
+              kind: insights
+              query: {granularity: week}
+              created_at: '2026-11-29T08:00:00Z'
+              updated_at: '2026-11-29T08:05:00.123456Z'
