@@ -82,7 +82,12 @@ internal class Core(
 
     fun isUploadAllowed(): Boolean = isOptedIn && !isRemoteDisabled && parts.isNetworkConnected()
 
+    /** Handles one call; a full disk drops that call instead of tripping the kill switch. */
     fun handle(command: Command) {
+        Storage.dropWhenFull { dispatch(command) }
+    }
+
+    private fun dispatch(command: Command) {
         when (command) {
             is Command.Track -> track(command)
             is Command.Screen -> screen(command)

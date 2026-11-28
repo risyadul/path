@@ -201,6 +201,22 @@ class CoreTest {
     }
 
     @Test
+    fun aFullDiskDropsOnlyThatEvent() {
+        val harness = optedIn()
+        harness.track("Small")
+        val db = database.writableDatabase
+        db.disableWriteAheadLogging()
+        db.setMaximumSize(1)
+        harness.track(
+            "Large",
+            mapOf("blob" to "x".repeat(250)).plus((0 until 200).associate { "k$it" to "v".repeat(250) }),
+        )
+
+        assertEquals(listOf("Small"), harness.stored().map { it["event"] })
+        assertFalse(KillSwitch.isTripped)
+    }
+
+    @Test
     fun identityAndSessionSurviveARestart() {
         val harness = optedIn()
         harness.send(Command.Identify(harness.now, "user-1", null))

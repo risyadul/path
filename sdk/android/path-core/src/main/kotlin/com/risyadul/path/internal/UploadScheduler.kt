@@ -76,7 +76,7 @@ internal class UploadScheduler(
     }
 
     override fun execute(task: () -> Unit) {
-        executor.execute { KillSwitch.guard(task) }
+        executor.execute { KillSwitch.guard { Storage.dropWhenFull(task) } }
     }
 
     private fun scheduleRetry(delayMillis: Long) {

@@ -36,17 +36,26 @@ internal class PathDatabase(
         // Version 1 is the first schema; future versions migrate here.
     }
 
-    /** Runs [block] in one exclusive transaction on the calling background thread. */
+    /**
+     * Runs [block] in one exclusive transaction on the calling background thread. When [block]
+     * fails, that failure is rethrown: SQLite may already have rolled back (SQLITE_FULL does), so
+     * the rollback's own "no transaction is active" error must not replace it.
+     */
     inline fun <T> transaction(block: (SQLiteDatabase) -> T): T {
         val db = writableDatabase
         db.beginTransaction()
-        try {
-            val result = block(db)
-            db.setTransactionSuccessful()
-            return result
-        } finally {
-            db.endTransaction()
-        }
+        val result =
+            try {
+                block(db)
+            } catch (
+                @Suppress("TooGenericExceptionCaught") failure: Throwable,
+            ) {
+                runCatching { db.endTransaction() }.exceptionOrNull()?.let(failure::addSuppressed)
+                throw failure
+            }
+        db.setTransactionSuccessful()
+        db.endTransaction()
+        return result
     }
 
     fun kvGet(key: String): String? =
