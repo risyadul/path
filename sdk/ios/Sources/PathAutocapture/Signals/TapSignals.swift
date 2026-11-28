@@ -1,20 +1,11 @@
-/// Frustration signals, reported as string properties on autocapture events because the event
-/// schema only allows string property values.
+/// Frustration signals, reported as "true"/"false" string properties on every tap and long
+/// press, like Android, because the event schema only allows string property values.
 enum TapSignals {
   static let rageTap = "$rage_tap"
-  static let rageTapCount = "$rage_tap_count"
   static let deadTap = "$dead_tap"
 
-  static func properties(rageCount: Int, isDead: Bool) -> [String: String] {
-    var properties: [String: String] = [:]
-    if rageCount >= RageTapDetector.threshold {
-      properties[rageTap] = "true"
-      properties[rageTapCount] = String(rageCount)
-    }
-    if isDead {
-      properties[deadTap] = "true"
-    }
-    return properties
+  static func properties(isRage: Bool, isDead: Bool) -> [String: String] {
+    [rageTap: String(isRage), deadTap: String(isDead)]
   }
 }
 

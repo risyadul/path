@@ -27,10 +27,13 @@ struct TapSignalsTests {
     #expect(detector.register(time: 0.1, x: 0, y: 0) == RageTapDetector.capacity + 1)
   }
 
+  /// Both signals are always sent as "true"/"false" strings, like Android.
   @Test func signalsAreStringProperties() {
-    #expect(TapSignals.properties(rageCount: 2, isDead: false).isEmpty)
     #expect(
-      TapSignals.properties(rageCount: 3, isDead: true)
-        == ["$rage_tap": "true", "$rage_tap_count": "3", "$dead_tap": "true"])
+      TapSignals.properties(isRage: false, isDead: false)
+        == ["$rage_tap": "false", "$dead_tap": "false"])
+    #expect(
+      TapSignals.properties(isRage: true, isDead: true)
+        == ["$rage_tap": "true", "$dead_tap": "true"])
   }
 }

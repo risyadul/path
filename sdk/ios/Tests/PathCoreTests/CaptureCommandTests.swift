@@ -29,10 +29,22 @@ struct CaptureCommandTests {
     let element = element
     harness.engine.submit(.autocapture(properties: ["$dead_tap": "true"], element: { element }))
     harness.engine.submit(.networkError(network, properties: ["$host": "api.example.com"]))
+    let longPress = {
+      var element = element
+      element.interaction = .longPress
+      return element
+    }()
+    harness.engine.submit(.autocapture(properties: [:], element: { longPress }))
 
     let events = try harness.pendingEvents()
     #expect(
-      events.compactMap { $0["type"] as? String } == ["screen", "autocapture", "network_error"])
+      events.compactMap { $0["type"] as? String } == [
+        "screen", "autocapture", "network_error", "autocapture",
+      ])
+    #expect(
+      events.compactMap { $0["event"] as? String } == [
+        "Checkout", "$tap", "$network_error", "$long_press",
+      ])
     let validator = try JSONSchemaValidator(directory: SpecFiles.schemaDirectory)
     for event in events {
       let failures = validator.validate(event, schemaID: Self.eventSchema)

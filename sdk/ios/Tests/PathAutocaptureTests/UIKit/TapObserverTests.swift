@@ -44,14 +44,49 @@
       #expect(environment.recorder.autocaptures.count == 1)
       #expect(event.element?.nodes.first?.text == "Buy")
       #expect(event.element?.interaction == .tap)
-      #expect(event.properties.isEmpty)
+      #expect(event.properties == ["$rage_tap": "false", "$dead_tap": "false"])
     }
 
-    @Test func dragsLongPressesAndCancelledTouchesAreNotTaps() {
+    @Test func aStillHoldOfHalfASecondIsALongPress() throws {
+      touch(.began, at: 2)
+      touch(.ended, at: 2.6)
+      touch(.began, at: 3)
+      touch(.ended, at: 3.5)
+
+      let events = environment.recorder.autocaptures
+      #expect(events.map(\.element?.interaction) == [.longPress, .longPress])
+      #expect(events.first?.element?.nodes.first?.text == "Buy")
+      #expect(events.first?.properties == ["$rage_tap": "false", "$dead_tap": "false"])
+    }
+
+    @Test func longPressesAreNeverRageTaps() {
+      for start in [1.0, 1.1, 1.2] {
+        touch(.began, at: start)
+        touch(.ended, at: start + 0.6)
+      }
+      tap(at: 2)
+      let properties = environment.recorder.autocaptures.map(\.properties)
+      #expect(properties.count == 4)
+      #expect(properties.allSatisfy { $0["$rage_tap"] == "false" })
+    }
+
+    @Test func aLongPressOnALongPressRecognizerIsNotDead() {
+      let card = fixture.add(UIView(), frame: CGRect(x: 0, y: 300, width: 100, height: 40))
+      card.addGestureRecognizer(UILongPressGestureRecognizer())
+      touch(.began, at: 1, view: card)
+      touch(.ended, at: 1.1, view: card)
+      touch(.began, at: 2, view: card)
+      touch(.ended, at: 2.7, view: card)
+      let events = environment.recorder.autocaptures
+      #expect(events.map(\.element?.interaction) == [.tap, .longPress])
+      #expect(events.map { $0.properties["$dead_tap"] } == ["true", "false"])
+    }
+
+    @Test func dragsAndCancelledTouchesAreNotTaps() {
       touch(.began, at: 1)
       touch(.ended, at: 1.1, offset: 11)  // moved too far
       touch(.began, at: 2)
-      touch(.ended, at: 2.6)  // held too long
+      touch(.ended, at: 2.8, offset: -11)  // a long drag
       touch(.began, at: 3)
       touch(.cancelled, at: 3.05)  // a scroll view took over
       touch(.ended, at: 3.1)
@@ -66,15 +101,20 @@
 
       let properties = environment.recorder.autocaptures.map(\.properties)
       #expect(properties.count == 3)
-      #expect(properties[0].isEmpty && properties[1].isEmpty)
-      #expect(properties[2] == ["$rage_tap": "true", "$rage_tap_count": "3"])
+      #expect(
+        properties[0] == ["$rage_tap": "false", "$dead_tap": "false"]
+          && properties[1] == ["$rage_tap": "false", "$dead_tap": "false"])
+      #expect(properties[2] == ["$rage_tap": "true", "$dead_tap": "false"])
     }
 
     @Test func tapsOnPlainViewsAreDeadTaps() {
       let label = fixture.add(UILabel(), frame: CGRect(x: 0, y: 300, width: 100, height: 40))
       touch(.began, at: 1, view: label)
       touch(.ended, at: 1.1, view: label)
-      #expect(environment.recorder.autocaptures.first?.properties == ["$dead_tap": "true"])
+      #expect(
+        environment.recorder.autocaptures.first?.properties == [
+          "$rage_tap": "false", "$dead_tap": "true",
+        ])
     }
 
     @Test func nothingIsCapturedAfterTheKillSwitchTripsOrWhenDisabled() {

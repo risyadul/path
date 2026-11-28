@@ -49,13 +49,16 @@ struct CaptureConformanceTests {
         frame: CapturedRect(x: 0, y: 0, width: 390, height: 844)),
     ]
     var (builder, state) = builder()
+    let names: [WireElement.Interaction: String] = [.tap: "$tap", .longPress: "$long_press"]
     for capture in captures {
-      let event = builder.autocapture(
-        ElementBuilder.element(from: capture),
-        properties: TapSignals.properties(rageCount: 5, isDead: true), at: date, state: &state)
-      let failures = try validate(event)
-      #expect(failures.isEmpty, "\(failures)")
-      #expect(event.type == .autocapture && event.event == "$autocapture")
+      for (interaction, name) in names {
+        let event = builder.autocapture(
+          ElementBuilder.element(from: capture, interaction: interaction),
+          properties: TapSignals.properties(isRage: true, isDead: true), at: date, state: &state)
+        let failures = try validate(event)
+        #expect(failures.isEmpty, "\(failures)")
+        #expect(event.type == .autocapture && event.event == name)
+      }
     }
   }
 

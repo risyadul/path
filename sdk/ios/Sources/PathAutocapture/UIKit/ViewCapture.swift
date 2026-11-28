@@ -1,4 +1,5 @@
 #if canImport(UIKit)
+  import PathCore
   import UIKit
 
   /// Reads a tap's target and its ancestor chain. O(depth): it walks `superview` links only,
@@ -17,7 +18,10 @@
     /// - Parameters:
     ///   - hitView: The view UIKit delivered the touch to.
     ///   - windowPoint: Touch location in the coordinates of the hit view's window.
-    static func capture(hitView: UIView, windowPoint: CGPoint) -> Result {
+    ///   - interaction: Long presses are also attributed to views that handle long presses.
+    static func capture(
+      hitView: UIView, windowPoint: CGPoint, interaction: WireElement.Interaction = .tap
+    ) -> Result {
       var chain: [UIView] = []
       chain.reserveCapacity(32)
       var current: UIView? = hitView
@@ -27,7 +31,7 @@
       }
       let reachesRoot = chain.last?.superview == nil
 
-      let targetIndex = chain.firstIndex(where: isInteractive)
+      let targetIndex = chain.firstIndex { isInteractive($0, for: interaction) }
       let target = targetIndex ?? 0
       let isDead =
         targetIndex == nil && !chain.contains { ClassInfo.entry(for: type(of: $0)).isHostingView }
@@ -85,17 +89,27 @@
     }
 
     /// Enabled controls, cells, views with an enabled tap recognizer, and accessibility
-    /// buttons receive taps; everything else passes them through.
-    static func isInteractive(_ view: UIView) -> Bool {
+    /// buttons receive taps; everything else passes them through. Long presses are also
+    /// received by views with an enabled long-press recognizer or a context menu.
+    static func isInteractive(
+      _ view: UIView, for interaction: WireElement.Interaction = .tap
+    ) -> Bool {
       if let control = view as? UIControl {
         return control.isEnabled
       }
       if view is UITableViewCell || view is UICollectionViewCell {
         return true
       }
+      let isLongPress = interaction == .longPress
       if let recognizers = view.gestureRecognizers,
-        recognizers.contains(where: { $0.isEnabled && $0 is UITapGestureRecognizer })
+        recognizers.contains(where: {
+          $0.isEnabled
+            && ($0 is UITapGestureRecognizer || (isLongPress && $0 is UILongPressGestureRecognizer))
+        })
       {
+        return true
+      }
+      if isLongPress, view.interactions.contains(where: { $0 is UIContextMenuInteraction }) {
         return true
       }
       return view.isAccessibilityElement && view.accessibilityTraits.contains(.button)

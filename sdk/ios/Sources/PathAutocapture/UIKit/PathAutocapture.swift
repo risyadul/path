@@ -4,8 +4,8 @@
 
   /// What `PathAutocapture.install(_:)` records.
   public struct PathAutocaptureOptions: Sendable {
-    /// Taps on UIKit views, as `autocapture` events with an element, rage-tap and dead-tap
-    /// properties.
+    /// Taps and long presses on UIKit views, as `$tap` and `$long_press` events (type
+    /// `autocapture`) with an element and `$rage_tap`/`$dead_tap` properties.
     public var capturesTaps: Bool
     /// `screen` events when content view controllers appear.
     public var capturesScreens: Bool
