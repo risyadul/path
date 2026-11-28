@@ -4,13 +4,13 @@
 | --- | --- |
 | `path-core` | Public `Path` API, event queue, uploader, remote config, kill switch and the main-thread budget meter |
 | `path-autocapture` | Tap, screen and OkHttp network-error autocapture for Views, Activities and Fragments |
-| `path-replay` | Session replay library |
+| `path-replay` | Masked-screenshot session replay with touch trail, screen and event markers (API 26+) |
 | `path-compose` | Compose tap capture, `Modifier.pathId`/`pathMask` and Navigation screens; Compose and Navigation are compile-only |
 | `sample` | View-based app; its `withPath` flavor depends on all four SDK modules and sends events to a local collector, its `withoutPath` flavor has no SDK |
 | `benchmark` | Cold-start and scroll frame-timing Macrobenchmarks for both sample flavors |
 | `microbenchmark` | Jetpack Microbenchmarks of the main-thread cost of `Path.init`, `track` and `screen`, plus the 2 ms init budget test |
 
-`path-core`, `path-autocapture` and `path-compose` have public APIs (`*/api/*.api`). Android SDK 23 is the
+`path-core`, `path-autocapture`, `path-replay` and `path-compose` have public APIs (`*/api/*.api`). Android SDK 23 is the
 application and library minimum, and the project compiles and targets API 36. The libraries emit
 JVM 17 bytecode. Consumers need an Android build toolchain that supports JVM 17 class files.
 
@@ -150,6 +150,41 @@ and remote config stop it. There is no Gradle plugin, no bytecode rewriting and 
   than captured late. Class and resource names, selectors, rage taps and JSON are built on the
   `path-core` worker. One input event produces at most one interaction.
 
+## Session replay
+
+```kotlin
+PathAutocapture.install(this) // window tracking and the touch hook
+PathReplay.install(this)      // in Application.onCreate, after Path.init
+
+Path.optIn()
+Path.optInReplay()            // separate replay consent (Java: PathReplay.optIn()); default off, persisted
+view.pathUnmask()             // show safe content; pathMask() hides more
+```
+
+- **When it records.** Replay consent and analytics consent are both given, `/v1/config` has
+  `replay.enabled`, the session is sampled (sticky: the first 8 bytes of SHA-256(session_id) as a
+  fraction of 2^64 below `sample_rate`), the network is Wi-Fi or Ethernet unless
+  `cellular_allowed`, the kill switch is off and the device runs API 26+.
+- **Capture.** Per root window an `OnDrawListener` only bumps a counter. At most `max_fps` times a
+  second (default 1) the replay thread arms one `MessageQueue.IdleHandler`; on idle it skips when
+  the last frame was slow (FrameMetrics, delivered off the main thread) or the shared 2% budget is
+  spent, walks the tree once for mask rectangles (≤ 4 ms, aborted and skipped past that) and calls
+  `PixelCopy` into a pooled bitmap scaled to ≤ 360 px wide. A frame is dropped when anything drew
+  between the walk and the copy. Masking, deduplication, WebP encoding (lossy on API 30+),
+  chunking, storage and upload run on background threads. `FLAG_SECURE` windows are never copied;
+  they leave a frame record with no image.
+- **Masking.** Text, inputs, images, WebView, SurfaceView, TextureView and Compose roots are painted
+  over with one solid block per view. A view's own `pathUnmask()`/`pathMask()` (or the tags
+  `"path:unmask"`/`"path:mask"`) or remote rule beats its parent's; mask beats unmask on the same
+  view; inputs are unmasked only by a decision on the input itself and password fields never.
+  Remote `masking_rules` follow the fail-closed reader in `spec/README.md`.
+- **Wire and upload.** `ReplayChunk` protobuf (`spec/replay/v1/replay.proto`, hand-written
+  encoder) gzipped to `POST /v1/replay`, closed at ~60 KiB, 30 s, app background or session change.
+  Chunks wait in `noBackupFilesDir/path-replay/queue` (≤ 20 MB, oldest dropped). Responses follow
+  path-core's rules: 401/403/404/407 pause, other 4xx drop, 408/429/5xx retry with jitter.
+- **Self-protection.** Three captures over 4 ms, three rolling-budget overruns or three janky frames
+  overlapping a capture turn replay off for the rest of the session.
+
 ## Build and test
 
 Install JDK 17 locally for the Gradle daemon and the build toolchain. The wrapper can launch
@@ -189,9 +224,10 @@ and OkHttp errors through the real SDK to MockWebServer and validates them again
 
 ## Sample app
 
-The sample initializes Path and autocapture in `SampleApplication` and has buttons (with
-`pathId`s) for opt in, track, screen, flush and opt out, above a 60-row list whose rows record a
-track event. It reads the collector from Gradle properties, defaulting to the emulator's
+The sample initializes Path, autocapture and replay in `SampleApplication` and has buttons (with
+`pathId`s) for opt in, track, screen, flush, opt out and the replay demo, above a 60-row list whose
+rows record a track event. The replay demo screen has replay consent buttons, images, a
+RecyclerView, text and password inputs, a WebView and an unmasked label. It reads the collector from Gradle properties, defaulting to the emulator's
 host loopback and a fake key:
 
 ```sh
