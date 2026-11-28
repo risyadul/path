@@ -27,6 +27,7 @@ internal class QueueLimits(
  * Kotlin monitor, so SQLite's own connection locking is the only synchronization. Count and byte
  * totals are cached and re-read from the covering index after deletes.
  */
+@Suppress("TooManyFunctions") // Queue reads, writes and cap maintenance.
 internal class EventStore(
     private val database: PathDatabase,
     private val limits: QueueLimits = QueueLimits(),
@@ -71,6 +72,24 @@ internal class EventStore(
                     result.add(StoredEvent(cursor.getLong(0), size, cursor.getString(2)))
                 }
             }
+        return result
+    }
+
+    /** The rows among [ids] that are still queued, oldest first. */
+    fun byIds(ids: Collection<Long>): List<StoredEvent> {
+        val result = ArrayList<StoredEvent>(ids.size)
+        ids.sorted().chunked(MAX_SQL_ARGS).forEach { chunk ->
+            val placeholders = chunk.joinToString(",") { "?" }
+            database.readableDatabase
+                .rawQuery(
+                    "SELECT id, size, json FROM events WHERE id IN ($placeholders) ORDER BY id",
+                    chunk.map(Long::toString).toTypedArray(),
+                ).use { cursor ->
+                    while (cursor.moveToNext()) {
+                        result.add(StoredEvent(cursor.getLong(0), cursor.getInt(1), cursor.getString(2)))
+                    }
+                }
+        }
         return result
     }
 

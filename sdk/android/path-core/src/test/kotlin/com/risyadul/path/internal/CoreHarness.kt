@@ -17,6 +17,7 @@ import java.util.Random
 internal class InlineScheduler : FlushScheduler {
     override var flushTask: () -> Long? = { null }
     var flushRequests = 0
+    var retryCancels = 0
     var isPeriodic = false
 
     override fun requestFlush() {
@@ -29,6 +30,10 @@ internal class InlineScheduler : FlushScheduler {
 
     override fun stopPeriodic() {
         isPeriodic = false
+    }
+
+    override fun cancelRetry() {
+        retryCancels++
     }
 
     override fun execute(task: () -> Unit) {

@@ -21,6 +21,9 @@ internal interface FlushScheduler {
 
     fun stopPeriodic()
 
+    /** Cancels a scheduled retry; the next flush runs when requested. */
+    fun cancelRetry()
+
     fun execute(task: () -> Unit)
 }
 
@@ -66,6 +69,10 @@ internal class UploadScheduler(
 
     override fun stopPeriodic() {
         periodic.getAndSet(null)?.cancel(false)
+    }
+
+    override fun cancelRetry() {
+        retry.getAndSet(null)?.cancel(false)
     }
 
     override fun execute(task: () -> Unit) {

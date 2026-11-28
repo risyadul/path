@@ -1,6 +1,7 @@
 package com.risyadul.path.internal
 
 import com.risyadul.path.internal.net.FakeTransport
+import com.risyadul.path.internal.net.InflightBatch
 import com.risyadul.path.internal.store.PathDatabase
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -162,6 +163,41 @@ class CoreTest {
         restarted.track("Still Dropped")
         assertTrue(restarted.storedJson().isEmpty())
         assertFalse(restarted.core.isUploadAllowed())
+    }
+
+    @Test
+    fun aSuccessfulConfigFetchResumesUploadsPausedByAnAuthError() {
+        val harness = optedIn()
+        harness.track("Kept")
+        transport.reply(401)
+        assertNull(harness.scheduler.flushTask())
+        assertNull(harness.scheduler.flushTask())
+        assertEquals(2, transport.requests.size)
+
+        transport.reply(401)
+        harness.now += 60 * 60 * 1000L
+        harness.send(Command.Foreground(harness.now, true))
+        assertNull(harness.scheduler.flushTask())
+        assertEquals(3, transport.requests.size)
+
+        transport.reply(200, CONFIG_OK)
+        harness.now += 60 * 60 * 1000L
+        harness.send(Command.Foreground(harness.now, true))
+        transport.replyStatuses("accepted")
+        assertNull(harness.scheduler.flushTask())
+        assertTrue(harness.storedJson().isEmpty())
+    }
+
+    @Test
+    fun optOutClearsTheInflightBatchAndCancelsTheRetry() {
+        val harness = optedIn()
+        harness.track("Retried")
+        transport.reply(503)
+        assertTrue(checkNotNull(harness.scheduler.flushTask()) >= 0L)
+
+        harness.send(Command.OptOut)
+        assertEquals(1, harness.scheduler.retryCancels)
+        assertNull(database.kvGet(InflightBatch.KEY))
     }
 
     @Test

@@ -62,13 +62,15 @@ internal object BatchCodec {
 }
 
 /**
- * The batch currently being retried. Its id is reused only for exactly the same rows, so a
- * collector deduplicating by batch id never discards a different set of events.
+ * The batch on the wire or waiting for a retry, persisted so it survives process death. While it
+ * exists only its rows (or the ones still queued) are sent, always under its batch id: a collector
+ * that deduplicates by batch id must never see that id with rows it has not seen before. Upload
+ * thread only.
  */
 internal class InflightBatch(
     private val database: PathDatabase,
 ) {
-    private class Entry(
+    class Entry(
         val batchId: String,
         val ids: List<Long>,
     )
@@ -76,27 +78,29 @@ internal class InflightBatch(
     private var entry: Entry? = null
     private var isLoaded = false
 
-    /** Returns the batch id for [ids], reusing the in-flight id when the rows are identical. */
-    fun batchIdFor(
-        ids: List<Long>,
-        newId: () -> String,
-    ): String {
-        load()?.takeIf { it.ids == ids }?.let { return it.batchId }
-        val created = Entry(newId(), ids)
-        save(created)
-        return created.batchId
-    }
-
-    fun clear() {
-        if (load() != null) save(null)
-    }
-
-    private fun load(): Entry? {
+    fun current(): Entry? {
         if (!isLoaded) {
             isLoaded = true
             entry = decode(database.kvGet(KEY))
         }
         return entry
+    }
+
+    fun start(
+        batchId: String,
+        ids: List<Long>,
+    ) {
+        save(Entry(batchId, ids))
+    }
+
+    /** Keeps the batch id for the subset of rows that still has to be resent. */
+    fun retain(ids: List<Long>) {
+        val current = current() ?: return
+        if (ids != current.ids) save(Entry(current.batchId, ids))
+    }
+
+    fun clear() {
+        if (current() != null) save(null)
     }
 
     private fun save(value: Entry?) {

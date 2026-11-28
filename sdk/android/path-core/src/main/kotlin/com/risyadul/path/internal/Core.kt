@@ -204,6 +204,10 @@ internal class Core(
         state.write(state.optInEntry(false))
         parts.events.clear()
         sinceFlush = 0
+        parts.scheduler.execute {
+            parts.scheduler.cancelRetry()
+            parts.uploader.reset()
+        }
     }
 
     /** Rotates the session when needed; returns false when events must not be recorded. */
@@ -257,6 +261,7 @@ internal class Core(
         lastConfigAt = now
         parts.scheduler.execute {
             val config = parts.config.fetch() ?: return@execute
+            parts.uploader.resume()
             isRemoteDisabled = config.disables(parts.device.appVersion)
             if (isRemoteDisabled) PathLog.debug("Remote config disabled capture for this app version")
             parts.scheduler.requestFlush()

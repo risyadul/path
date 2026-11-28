@@ -53,18 +53,104 @@ class BatchUploaderTest {
     }
 
     @Test
-    fun acceptedAndDropResultsDeleteRowsAndRetryKeepsThem() {
+    fun acceptedAndDropResultsDeleteRowsAndPartialRetryBacksOff() {
         append(3)
         transport.replyStatuses("accepted", "retry", "drop")
         transport.replyStatuses("accepted")
 
         val uploader = uploader()
+        assertEquals(500L, uploader.flush { true })
+        assertEquals(1, transport.requests.size)
+        assertEquals(1L, store.count())
+        assertEquals(1L, uploader.droppedByServer.get())
+
+        now += 500
+        assertNull(uploader.flush { true })
+        assertEquals(listOf(1L), FakeTransport.events(transport.requests[1]).map { it["i"] })
+        assertEquals(batchId(0), batchId(1))
+        assertEquals(0L, store.count())
+    }
+
+    @Test
+    fun aRetryResendsExactlyTheInflightRowsWhenNewRowsArrive() {
+        append(2)
+        transport.reply(503)
+        val uploader = uploader()
+        now += checkNotNull(uploader.flush { true })
+
+        append(3)
+        transport.replyStatuses("accepted", "accepted")
+        transport.replyStatuses("accepted", "accepted", "accepted")
         assertNull(uploader.flush { true })
 
-        assertEquals(2, transport.requests.size)
-        assertEquals(listOf(1L), FakeTransport.events(transport.requests[1]).map { it["i"] })
+        assertEquals(listOf(0L, 1L), FakeTransport.events(transport.requests[1]).map { it["i"] })
+        assertEquals(batchId(0), batchId(1))
+        assertEquals(listOf(2L, 3L, 4L), FakeTransport.events(transport.requests[2]).map { it["i"] })
+        assertNotEquals(batchId(1), batchId(2))
+    }
+
+    @Test
+    fun inflightRowsRemovedLocallyAreNotResentUnderTheOldBatchId() {
+        append(2)
+        transport.reply(503)
+        val uploader = uploader()
+        now += checkNotNull(uploader.flush { true })
+
+        store.clear()
+        append(1)
+        transport.replyStatuses("accepted")
+        assertNull(uploader.flush { true })
+
+        assertNotEquals(batchId(0), batchId(1))
+    }
+
+    @Test
+    fun authAndRoutingErrorsPauseUploadsAndKeepTheRows() {
+        for (code in listOf(401, 403, 404, 407)) {
+            store.clear()
+            transport.requests.clear()
+            append(2)
+            transport.reply(code, """{"code":"unauthorized","message":"no"}""")
+            val uploader = uploader()
+
+            assertNull(uploader.flush { true })
+            assertNull(uploader.flush { true })
+            assertEquals(1, transport.requests.size)
+            assertEquals(2L, store.count())
+            assertTrue(uploader.isPaused)
+
+            uploader.resume()
+            transport.replyStatuses("accepted", "accepted")
+            assertNull(uploader.flush { true })
+            assertEquals(batchId(0), batchId(1))
+            assertEquals(0L, store.count())
+            assertEquals(0L, uploader.droppedByRejection.get())
+        }
+    }
+
+    @Test
+    fun aPauseLastsOnlyForTheProcess() {
+        append(1)
+        transport.reply(401)
+        uploader().flush { true }
+
+        transport.replyStatuses("accepted")
+        assertNull(uploader().flush { true })
         assertEquals(0L, store.count())
-        assertEquals(1L, uploader.droppedByServer.get())
+    }
+
+    @Test
+    fun resetClearsInflightStateAndBackoff() {
+        append(2)
+        transport.reply(503)
+        val uploader = uploader()
+        uploader.flush { true }
+
+        uploader.reset()
+        append(1)
+        transport.replyStatuses("accepted", "accepted", "accepted")
+        assertNull(uploader.flush { true })
+        assertNotEquals(batchId(0), batchId(1))
     }
 
     @Test
@@ -76,8 +162,10 @@ class BatchUploaderTest {
                 """{"index":9,"status":"accepted"},{"index":1,"status":"maybe"}],"extra":true}""",
         )
         transport.replyStatuses("accepted")
+        val uploader = uploader()
 
-        uploader().flush { true }
+        now += checkNotNull(uploader.flush { true })
+        assertNull(uploader.flush { true })
 
         assertEquals(listOf(1L), FakeTransport.events(transport.requests[1]).map { it["i"] })
     }
@@ -177,10 +265,30 @@ class BatchUploaderTest {
 
         assertNull(uploader.flush { true })
 
-        assertEquals(4, uploader.batchLimit)
         assertEquals(listOf(8, 4, 4), transport.requests.map { FakeTransport.events(it).size })
         assertNotEquals(batchId(0), batchId(1))
         assertEquals(0L, store.count())
+        assertEquals(8, uploader.batchLimit)
+    }
+
+    @Test
+    fun theBatchLimitStaysReducedUntilTheQueueDrains() {
+        append(8)
+        transport.reply(413)
+        transport.replyStatuses("accepted", "accepted", "accepted", "accepted")
+        transport.reply(503)
+        val uploader = uploader(UploadSettings(maxBatchEvents = 8))
+
+        now += checkNotNull(uploader.flush { true })
+        assertEquals(4, uploader.batchLimit)
+
+        transport.replyStatuses("accepted", "accepted", "accepted", "accepted")
+        append(6)
+        transport.replyStatuses("accepted", "accepted", "accepted", "accepted")
+        transport.replyStatuses("accepted", "accepted")
+        assertNull(uploader.flush { true })
+        assertEquals(listOf(8, 4, 4, 4, 4, 2), transport.requests.map { FakeTransport.events(it).size })
+        assertEquals(8, uploader.batchLimit)
     }
 
     @Test
@@ -197,15 +305,22 @@ class BatchUploaderTest {
     }
 
     @Test
-    fun otherClientErrorsDropTheBatchAndCountIt() {
-        append(3)
-        transport.reply(400, """{"code":"malformed_envelope","message":"bad"}""")
+    fun payloadErrorsDropTheBatchAndCountIt() {
         val uploader = uploader()
-
-        assertNull(uploader.flush { true })
-
-        assertEquals(0L, store.count())
-        assertEquals(3L, uploader.droppedByRejection.get())
+        for (code in listOf(400, 411, 415, 422)) {
+            append(3)
+            transport.reply(code, """{"code":"malformed_envelope","message":"bad"}""")
+            assertNull(uploader.flush { true })
+            assertEquals(0L, store.count())
+        }
+        assertEquals(12L, uploader.droppedByRejection.get())
+        assertEquals(
+            4,
+            transport.requests
+                .map(::batchIdOf)
+                .distinct()
+                .size,
+        )
     }
 
     @Test
@@ -228,16 +343,20 @@ class BatchUploaderTest {
     }
 
     @Test
-    fun theRetryBatchIdSurvivesAProcessRestart() {
+    fun theInflightBatchSurvivesAProcessRestart() {
         append(2)
         transport.reply(503)
         uploader().flush { true }
 
+        append(2)
+        transport.replyStatuses("accepted", "accepted")
         transport.replyStatuses("accepted", "accepted")
         now += 60_000
         assertNull(uploader().flush { true })
 
+        assertEquals(listOf(0L, 1L), FakeTransport.events(transport.requests[1]).map { it["i"] })
         assertEquals(batchId(0), batchId(1))
+        assertNotEquals(batchId(1), batchId(2))
     }
 
     @Test

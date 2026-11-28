@@ -29,11 +29,16 @@ internal class UploadTarget(
 
 /**
  * Sends queued events to `POST {endpoint}/v1/batch`. Rows are deleted only for per-event
- * `accepted` or `drop` results (matched by index) or when a non-retryable 4xx rejects the batch;
- * 408, 429, 5xx, unreadable responses and network failures keep them and back off.
+ * `accepted` or `drop` results (matched by index) or when a payload 4xx rejects the batch;
+ * 408, 429, 5xx, unreadable responses, network failures and `retry` results keep them and back
+ * off. 401, 403, 404 and 407 mean the write key or endpoint is wrong: uploads pause for the rest
+ * of the process (or until a config fetch succeeds) and the rows stay queued.
+ *
+ * A batch keeps its `batch_id` until every row in it is resolved: retries resend exactly its
+ * remaining rows, even after process death. Only a 413 (nothing stored) starts a new batch id.
  * Confined to the single upload thread.
  */
-@Suppress("LongParameterList") // Collaborators are injected so tests control time, ids and I/O.
+@Suppress("LongParameterList", "TooManyFunctions") // Injected collaborators; one handler per response class.
 internal class BatchUploader(
     private val store: EventStore,
     private val inflight: InflightBatch,
@@ -44,6 +49,11 @@ internal class BatchUploader(
     private val clock: () -> Long,
     private val settings: UploadSettings = UploadSettings(),
 ) {
+    private class Batch(
+        val id: String,
+        val rows: List<StoredEvent>,
+    )
+
     private sealed interface Step {
         object Empty : Step
 
@@ -57,6 +67,11 @@ internal class BatchUploader(
 
     var batchLimit: Int = settings.maxBatchEvents
         private set
+
+    /** True after an auth or routing error until [resume] or the next process start. */
+    var isPaused: Boolean = false
+        private set
+    private var hasLoggedPause = false
     private var attempt = 0
     private var nextAttemptAt = 0L
     private var lastFailureWasNetwork = false
@@ -77,7 +92,7 @@ internal class BatchUploader(
             val now = clock()
             val step =
                 when {
-                    !isAllowed() -> Step.Empty
+                    !isAllowed() || isPaused -> Step.Empty
                     now < nextAttemptAt -> Step.Failure(nextAttemptAt - now, lastFailureWasNetwork)
                     else -> sendOne(now)
                 }
@@ -99,10 +114,49 @@ internal class BatchUploader(
         if (lastFailureWasNetwork) nextAttemptAt = 0L
     }
 
-    private fun sendOne(now: Long): Step {
+    /** A successful config fetch shows the key and endpoint work again. */
+    fun resume() {
+        isPaused = false
+    }
+
+    /** Forgets the in-flight batch and any backoff, after opt-out deleted the queue. */
+    fun reset() {
+        inflight.clear()
+        attempt = 0
+        nextAttemptAt = 0L
+        lastFailureWasNetwork = false
+        batchLimit = settings.maxBatchEvents
+    }
+
+    /** The in-flight rows that are still queued, else a new batch of the oldest rows. */
+    private fun nextBatch(now: Long): Batch? = resumeInflight() ?: newBatch(now)
+
+    private fun resumeInflight(): Batch? {
+        val entry = inflight.current() ?: return null
+        val rows = store.byIds(entry.ids)
+        if (rows.isEmpty()) {
+            inflight.clear()
+            return null
+        }
+        inflight.retain(rows.map(StoredEvent::id))
+        return Batch(entry.batchId, rows)
+    }
+
+    private fun newBatch(now: Long): Batch? {
         val rows = store.oldest(batchLimit, settings.maxBatchBytes)
-        if (rows.isEmpty()) return Step.Empty
-        val batchId = inflight.batchIdFor(rows.map(StoredEvent::id)) { uuid.next(now) }
+        if (rows.isEmpty()) return null
+        val batch = Batch(uuid.next(now), rows)
+        inflight.start(batch.id, rows.map(StoredEvent::id))
+        return batch
+    }
+
+    private fun sendOne(now: Long): Step {
+        val batch = nextBatch(now)
+        if (batch == null) {
+            batchLimit = settings.maxBatchEvents
+            return Step.Empty
+        }
+        val rows = batch.rows
         val request =
             HttpRequest(
                 method = "POST",
@@ -114,7 +168,7 @@ internal class BatchUploader(
                         "Content-Encoding" to "gzip",
                         "User-Agent" to target.userAgent,
                     ),
-                body = BatchCodec.gzip(BatchCodec.envelope(Iso8601.format(now), batchId, rows)),
+                body = BatchCodec.gzip(BatchCodec.envelope(Iso8601.format(now), batch.id, rows)),
             )
         val step =
             try {
@@ -140,6 +194,7 @@ internal class BatchUploader(
         PathLog.debug("Batch of ${rows.size} events: HTTP $code")
         return when {
             code in HTTP_OK_RANGE -> applyResults(rows, response.body)
+            code in PAUSE_CODES -> pause(code)
             code == HTTP_TOO_LARGE -> shrink(rows)
             code == HTTP_TIMEOUT || code == HTTP_TOO_MANY || code in HTTP_SERVER_RANGE ->
                 failure(Backoff.parseRetryAfter(response.header("Retry-After"), now), isNetwork = false)
@@ -154,20 +209,36 @@ internal class BatchUploader(
     ): Step {
         val statuses = BatchCodec.statuses(body, rows.size) ?: return failure(null, isNetwork = false)
         val remove = ArrayList<Long>(rows.size)
+        val keep = ArrayList<Long>(rows.size)
         rows.forEachIndexed { index, row ->
             val status = statuses[index]
-            if (status == BatchCodec.STATUS_ACCEPTED || status == BatchCodec.STATUS_DROP) remove.add(row.id)
+            val isResolved = status == BatchCodec.STATUS_ACCEPTED || status == BatchCodec.STATUS_DROP
+            if (isResolved) remove.add(row.id) else keep.add(row.id)
             if (status == BatchCodec.STATUS_DROP) droppedByServer.incrementAndGet()
         }
-        if (remove.isEmpty()) return failure(null, isNetwork = false)
         store.delete(remove)
+        if (keep.isNotEmpty()) {
+            inflight.retain(keep)
+            return failure(null, isNetwork = false)
+        }
         inflight.clear()
         return Step.Progress
     }
 
-    /** 413: halve the batch; a single event that is still too large can never be sent. */
+    /** 401/403/404/407: a configuration problem; keep the rows and stop uploading. */
+    private fun pause(code: Int): Step {
+        isPaused = true
+        if (!hasLoggedPause) {
+            hasLoggedPause = true
+            PathLog.error("Uploads paused for this process after HTTP $code: check the write key and endpoint")
+        }
+        return Step.Empty
+    }
+
+    /** 413: halve the batch under a new batch id; a single event that is still too large can never be sent. */
     private fun shrink(rows: List<StoredEvent>): Step {
         if (rows.size == 1) return discard(rows)
+        inflight.clear()
         batchLimit = maxOf(1, rows.size / 2)
         return Step.Progress
     }
@@ -192,6 +263,7 @@ internal class BatchUploader(
         const val HTTP_TIMEOUT = 408
         const val HTTP_TOO_LARGE = 413
         const val HTTP_TOO_MANY = 429
+        val PAUSE_CODES = setOf(401, 403, 404, 407)
         val HTTP_OK_RANGE = 200..299
         val HTTP_CLIENT_RANGE = 400..499
         val HTTP_SERVER_RANGE = 500..599

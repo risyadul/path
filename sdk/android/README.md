@@ -57,10 +57,15 @@ is being copied drops that one call.
 - **Upload.** `POST {endpoint}/v1/batch`, gzip, `Authorization: Bearer <writeKey>`, at most 50
   events and 2 MB per batch. Flushes after 50 new events, every 15 s while the app is in the
   foreground, when the app goes to the background and when the network returns. 408, 429, 5xx,
-  unreadable responses and network errors keep the rows and back off with full jitter from 1 s to
-  30 s, honouring `Retry-After` (capped at 30 minutes); a retry of the same rows reuses its
-  `batch_id`. 413 halves the batch size (a single event that is still too large is dropped);
-  other 4xx responses drop the batch and count it.
+  unreadable responses, network errors and per-event `retry` results keep the rows and back off
+  with full jitter from 1 s to 30 s, honouring `Retry-After` (capped at 30 minutes). A batch keeps
+  its `batch_id` until all of its rows are resolved: retries resend exactly its remaining rows,
+  never newer ones, also after the process restarts. 413 halves the batch size under a new
+  `batch_id` (a single event that is still too large is dropped) until the queue drains. 401, 403,
+  404 and 407 mean a wrong write key or endpoint: uploads pause for the rest of the process, or
+  until a config fetch succeeds, and the rows stay queued (the 7-day cap still applies). Other 4xx
+  responses are payload errors that drop the batch and count it. `optOut()` also forgets the
+  in-flight batch and cancels a pending retry.
 - **Remote config.** `GET {endpoint}/v1/config` at start, after `optIn()` and hourly on
   foreground, cached with its ETag per project, endpoint, app version and SDK version.
   `kill_switch` or a matching `blocked_app_versions` entry stops capture and uploads.
