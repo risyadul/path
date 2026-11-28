@@ -1,0 +1,100 @@
+package main
+
+import (
+	"errors"
+	"net/http"
+	"strconv"
+)
+
+const (
+	defaultLiveLimit = 100
+	maxLiveLimit     = 200
+)
+
+type projectHandler func(http.ResponseWriter, *http.Request, user, string)
+
+// requireMember authenticates the request and checks project membership.
+// Unknown projects and projects the user cannot see both return 404.
+func (a *api) requireMember(next projectHandler) http.HandlerFunc {
+	return a.requireSession(func(w http.ResponseWriter, r *http.Request, current user) {
+		projectID, ok := canonicalUUID(r.PathValue("projectId"))
+		if !ok {
+			writeNotFound(w)
+			return
+		}
+		member, err := a.projects.IsMember(r.Context(), current.ID, projectID)
+		if err != nil {
+			writeInternal(w, a.logger, r, err)
+			return
+		}
+		if !member {
+			writeNotFound(w)
+			return
+		}
+		next(w, r, current, projectID)
+	})
+}
+
+type liveEventsResponse struct {
+	Events     []event `json:"events"`
+	NextCursor *string `json:"next_cursor"`
+}
+
+func (a *api) liveEvents(w http.ResponseWriter, r *http.Request, _ user, projectID string) {
+	query := r.URL.Query()
+	limit := defaultLiveLimit
+	if value := query.Get("limit"); value != "" {
+		parsed, err := strconv.Atoi(value)
+		if err != nil || parsed < 1 || parsed > maxLiveLimit {
+			writeError(w, http.StatusBadRequest, "invalid_request", "limit must be an integer from 1 to 200.")
+			return
+		}
+		limit = parsed
+	}
+	var after *liveCursor
+	if query.Has("after") {
+		parsed, err := decodeCursor(query.Get("after"))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_cursor", "The after cursor is not valid.")
+			return
+		}
+		after = &parsed
+	}
+
+	events, err := a.events.LiveEvents(r.Context(), projectID, after, limit)
+	if err != nil {
+		writeUnavailable(w, a.logger, r, err)
+		return
+	}
+	if events == nil {
+		events = []event{}
+	}
+	response := liveEventsResponse{Events: events}
+	switch {
+	case len(events) > 0:
+		next := liveCursor{receivedAtMs: events[0].receivedAtMs, eventID: events[0].EventID}.encode()
+		response.NextCursor = &next
+	case after != nil:
+		same := after.encode()
+		response.NextCursor = &same
+	}
+	writeJSON(w, http.StatusOK, response)
+}
+
+func (a *api) eventDetail(w http.ResponseWriter, r *http.Request, _ user, projectID string) {
+	eventID, ok := canonicalUUID(r.PathValue("eventId"))
+	if !ok {
+		writeNotFound(w)
+		return
+	}
+	found, err := a.events.Event(r.Context(), projectID, eventID)
+	if errors.Is(err, errNotFound) {
+		writeNotFound(w)
+		return
+	}
+	if err != nil {
+		writeUnavailable(w, a.logger, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, found)
+}

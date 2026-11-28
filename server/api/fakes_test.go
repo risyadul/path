@@ -19,6 +19,7 @@ const (
 	testEmail     = "owner@example.com"
 	testPassword  = "correct horse battery staple"
 	testProjectID = "22222222-2222-4222-8222-222222222222"
+	otherProject  = "33333333-3333-4333-8333-333333333333"
 )
 
 var testHashParams = password.Params{MemoryKiB: 64, Passes: 1, Lanes: 1}
@@ -89,9 +90,42 @@ func (fakeProjectStore) IsMember(_ context.Context, userID, projectID string) (b
 	return userID == testUserID && projectID == testProjectID, nil
 }
 
+type liveCall struct {
+	projectID string
+	after     *liveCursor
+	limit     int
+}
+
+type fakeEventStore struct {
+	live    []event
+	detail  map[string]event
+	calls   []liveCall
+	failErr error
+}
+
+func (s *fakeEventStore) LiveEvents(_ context.Context, projectID string, after *liveCursor, limit int) ([]event, error) {
+	s.calls = append(s.calls, liveCall{projectID, after, limit})
+	if s.failErr != nil {
+		return nil, s.failErr
+	}
+	return s.live, nil
+}
+
+func (s *fakeEventStore) Event(_ context.Context, _ string, eventID string) (event, error) {
+	if s.failErr != nil {
+		return event{}, s.failErr
+	}
+	found, ok := s.detail[eventID]
+	if !ok {
+		return event{}, errNotFound
+	}
+	return found, nil
+}
+
 type testServer struct {
 	handler http.Handler
 	auth    *fakeAuthStore
+	events  *fakeEventStore
 	clock   *fakeClock
 }
 
@@ -107,11 +141,13 @@ func newTestServer(t *testing.T) *testServer {
 	}
 	clock := &fakeClock{t: time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)}
 	auth := &fakeAuthStore{hash: hash, sessions: map[string]session{}}
+	events := &fakeEventStore{detail: map[string]event{}}
 	ok := func(context.Context) error { return nil }
 	handler := newHandler(&api{
 		logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
 		auth:       auth,
 		projects:   fakeProjectStore{},
+		events:     events,
 		passwords:  checker,
 		limiter:    newLoginLimiter(clock.now),
 		cookie:     cookieConfig{},
@@ -119,7 +155,7 @@ func newTestServer(t *testing.T) *testServer {
 		clickHouse: ok,
 		postgres:   ok,
 	})
-	return &testServer{handler: handler, auth: auth, clock: clock}
+	return &testServer{handler: handler, auth: auth, events: events, clock: clock}
 }
 
 type request struct {

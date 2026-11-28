@@ -13,6 +13,7 @@ type api struct {
 	logger       *slog.Logger
 	auth         authStore
 	projects     projectStore
+	events       eventStore
 	passwords    *passwordChecker
 	limiter      *loginLimiter
 	cookie       cookieConfig
@@ -32,6 +33,8 @@ func newHandler(a *api) http.Handler {
 	mux.HandleFunc("POST /api/v1/auth/login", a.login)
 	mux.HandleFunc("POST /api/v1/auth/logout", a.logout)
 	mux.HandleFunc("GET /api/v1/me", a.requireSession(a.me))
+	mux.HandleFunc("GET /api/v1/projects/{projectId}/events/live", a.requireMember(a.liveEvents))
+	mux.HandleFunc("GET /api/v1/projects/{projectId}/events/{eventId}", a.requireMember(a.eventDetail))
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeNotFound(w)
 	})
