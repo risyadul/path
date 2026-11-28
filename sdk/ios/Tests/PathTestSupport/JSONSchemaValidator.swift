@@ -5,11 +5,11 @@ import Foundation
 /// fragments), `type`, `enum`, `const`, string length, `pattern`, `format` (`uuid`,
 /// `date-time`), numeric bounds, object keywords including `unevaluatedProperties`, array
 /// keywords, `allOf` and `if`/`then`/`else`. Unsupported keywords make validation fail loudly.
-final class JSONSchemaValidator {
-  struct Failure: CustomStringConvertible, Equatable {
-    let location: String
-    let keyword: String
-    var description: String { "\(location.isEmpty ? "/" : location): \(keyword)" }
+package final class JSONSchemaValidator {
+  package struct Failure: CustomStringConvertible, Equatable {
+    package let location: String
+    package let keyword: String
+    package var description: String { "\(location.isEmpty ? "/" : location): \(keyword)" }
   }
 
   private struct Evaluation {
@@ -30,7 +30,7 @@ final class JSONSchemaValidator {
 
   private var documents: [String: Any] = [:]
 
-  init(directory: URL) throws {
+  package init(directory: URL) throws {
     let enumerator = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: nil)
     while let url = enumerator?.nextObject() as? URL {
       guard url.pathExtension == "json" else { continue }
@@ -40,14 +40,14 @@ final class JSONSchemaValidator {
     }
   }
 
-  func validate(_ instance: Any, schemaID: String) -> [Failure] {
+  package func validate(_ instance: Any, schemaID: String) -> [Failure] {
     guard let schema = documents[schemaID], let base = URL(string: schemaID) else {
       return [Failure(location: "", keyword: "unknown schema \(schemaID)")]
     }
     return evaluate(schema, base: base, instance: instance, at: "").failures
   }
 
-  func validate(json data: Data, schemaID: String) throws -> [Failure] {
+  package func validate(json data: Data, schemaID: String) throws -> [Failure] {
     try validate(
       JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed), schemaID: schemaID)
   }

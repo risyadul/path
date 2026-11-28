@@ -1,4 +1,5 @@
 import Foundation
+import PathTestSupport
 import Testing
 
 @testable import PathCore

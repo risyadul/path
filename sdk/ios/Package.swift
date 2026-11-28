@@ -14,8 +14,13 @@ let package = Package(
     .target(name: "PathCore", resources: [.copy("PrivacyInfo.xcprivacy")]),
     .target(name: "PathAutocapture", dependencies: ["PathCore"]),
     .target(name: "PathReplay", dependencies: ["PathCore"]),
-    .testTarget(name: "PathCoreTests", dependencies: ["PathCore"]),
-    .testTarget(name: "PathAutocaptureTests", dependencies: ["PathAutocapture", "PathCore"]),
+    // Test-only helpers (JSON Schema validator, spec locator); not part of any product.
+    .target(name: "PathTestSupport", path: "Tests/PathTestSupport"),
+    .testTarget(name: "PathCoreTests", dependencies: ["PathCore", "PathTestSupport"]),
+    .testTarget(
+      name: "PathAutocaptureTests",
+      dependencies: ["PathAutocapture", "PathCore", "PathTestSupport"]
+    ),
     .testTarget(name: "PathReplayTests", dependencies: ["PathReplay"]),
   ],
   swiftLanguageModes: [.v6]
