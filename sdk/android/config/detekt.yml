@@ -4,3 +4,7 @@ build:
 style:
   MagicNumber:
     excludes: ['**/test/**']
+  ReturnCount:
+    # Elvis guard clauses (`?: return null`) are the idiomatic way to parse untrusted input.
+    excludeGuardClauses: true
+    excludeReturnFromLambda: true
