@@ -53,8 +53,8 @@ func buildRetentionSQL(projectID string, q retentionQuery) (string, map[string]s
 	for range q.Periods {
 		returnEnd = period.next(returnEnd)
 	}
-	startSource := p.resolvedEvents(q.rng.from, q.rng.end, []string{"event = " + p.bind("String", q.StartEvent), filters}, nil)
-	returnSource := p.resolvedEvents(starts[0], returnEnd, []string{"event = " + p.bind("String", q.ReturnEvent), filters}, nil)
+	startSource := p.resolvedEvents(q.rng.from, q.rng.end, []string{q.start.sql(p), filters}, nil)
+	returnSource := p.resolvedEvents(starts[0], returnEnd, []string{q.back.sql(p), filters}, nil)
 	periods := p.named("periods", "UInt8", strconv.Itoa(q.Periods))
 
 	sql := `SELECT toString(s.cohort) AS cohort_start, count() AS size,

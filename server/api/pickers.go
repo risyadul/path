@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -17,11 +18,21 @@ const (
 	propertyKeySampleRows = 10_000
 )
 
+// Picker entries are stored event names (kind "event") or defined events
+// (kind "defined", type "defined", with defined_event_id).
+const (
+	eventNameKindEvent   = "event"
+	eventNameKindDefined = "defined"
+)
+
 type eventName struct {
-	Event    string `json:"event"`
-	Type     string `json:"type"`
-	Count30d uint64 `json:"count_30d"`
-	LastSeen string `json:"last_seen"`
+	Event          string  `json:"event"`
+	Type           string  `json:"type"`
+	Kind           string  `json:"kind"`
+	DefinedEventID *string `json:"defined_event_id,omitempty"`
+	Count30d       uint64  `json:"count_30d"`
+	// LastSeen is null for a defined event that matched nothing in 90 days.
+	LastSeen *string `json:"last_seen"`
 }
 
 type propertyKey struct {
@@ -86,7 +97,8 @@ func (s clickHouseAnalytics) EventNames(ctx context.Context, projectID, search s
 		if err := json.Unmarshal(raw, &row); err != nil {
 			return fmt.Errorf("decode event name: %w", err)
 		}
-		names = append(names, eventName{Event: row.Event, Type: row.Type, Count30d: row.Count, LastSeen: formatMillis(row.LastSeen)})
+		seen := formatMillis(row.LastSeen)
+		names = append(names, eventName{Event: row.Event, Type: row.Type, Kind: eventNameKindEvent, Count30d: row.Count, LastSeen: &seen})
 		return nil
 	})
 	if err != nil {
@@ -130,12 +142,56 @@ func (a *api) eventNames(w http.ResponseWriter, r *http.Request, _ user, project
 	if !ok {
 		return
 	}
-	names, err := a.analytics.EventNames(r.Context(), projectID, search, limit)
-	if err != nil {
-		a.writeQueryError(w, r, err)
+	kind := query.Get("kind")
+	if kind != "" && kind != eventNameKindEvent && kind != eventNameKindDefined {
+		writeError(w, http.StatusBadRequest, "invalid_request", "kind must be event or defined.")
 		return
 	}
+	names := []eventName{}
+	if kind != eventNameKindEvent {
+		defined, err := a.matchingDefinedEvents(r.Context(), projectID, search, limit)
+		if err != nil {
+			writeInternal(w, a.logger, r, err)
+			return
+		}
+		if len(defined) > 0 {
+			stats, err := a.analytics.DefinedEventStats(r.Context(), projectID, defined)
+			if err != nil {
+				a.writeQueryError(w, r, err)
+				return
+			}
+			names = append(names, stats...)
+		}
+	}
+	if kind != eventNameKindDefined {
+		raw, err := a.analytics.EventNames(r.Context(), projectID, search, limit)
+		if err != nil {
+			a.writeQueryError(w, r, err)
+			return
+		}
+		names = append(names, raw...)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"names": names})
+}
+
+// matchingDefinedEvents returns up to limit defined events whose name
+// contains search (ignoring case), in name order.
+func (a *api) matchingDefinedEvents(ctx context.Context, projectID, search string, limit int) ([]definedEvent, error) {
+	all, err := a.definedEvents.ListDefinedEvents(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	needle := strings.ToLower(search)
+	matched := []definedEvent{}
+	for _, d := range all {
+		if len(matched) == limit {
+			break
+		}
+		if strings.Contains(strings.ToLower(d.Name), needle) {
+			matched = append(matched, d)
+		}
+	}
+	return matched, nil
 }
 
 func (a *api) propertyKeys(w http.ResponseWriter, r *http.Request, _ user, projectID string) {

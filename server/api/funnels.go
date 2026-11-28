@@ -11,6 +11,7 @@ import (
 
 type funnelStepResult struct {
 	Event                     string   `json:"event"`
+	DefinedEventID            *string  `json:"defined_event_id,omitempty"`
 	Count                     uint64   `json:"count"`
 	ConversionFromFirst       float64  `json:"conversion_from_first"`
 	ConversionFromPrevious    float64  `json:"conversion_from_previous"`
@@ -57,7 +58,7 @@ func buildFunnelSQL(projectID string, q funnelQuery, withBreakdown bool) (string
 	var conditions, stepFlags []string
 	for i, step := range q.Steps {
 		k := strconv.Itoa(i + 1)
-		condition := "event = " + p.bind("String", step.Event)
+		condition := step.ref.sql(p)
 		eventMatch = append(eventMatch, condition)
 		if len(step.Filters) > 0 {
 			condition += " AND " + p.filtersSQL(step.Filters)
@@ -184,7 +185,8 @@ func funnelSteps(steps []funnelStep, row funnelRow) []funnelStepResult {
 		if i < len(row.Counts) {
 			count, median = row.Counts[i], row.Medians[i]
 		}
-		result := funnelStepResult{Event: step.Event, Count: count, MedianSecondsFromPrevious: median}
+		result := funnelStepResult{Event: step.ref.name(), DefinedEventID: step.ref.definedEventID(), Count: count,
+			MedianSecondsFromPrevious: median}
 		if i == 0 {
 			result.ConversionFromFirst = ratio(count, count)
 			result.ConversionFromPrevious = result.ConversionFromFirst

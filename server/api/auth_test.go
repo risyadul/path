@@ -145,7 +145,8 @@ func TestSessionLifecycle(t *testing.T) {
 	cookie := server.login(t)
 
 	response := server.do(request{method: "GET", path: "/api/v1/me", cookie: cookie})
-	want := `{"user":{"id":"` + testUserID + `","email":"` + testEmail + `"},"projects":[{"id":"` + testProjectID + `","name":"Consumer app"}]}` + "\n"
+	want := `{"user":{"id":"` + testUserID + `","email":"` + testEmail + `"},"projects":[{"id":"` + testProjectID + `","name":"Consumer app","role":"owner"},` +
+		`{"id":"` + viewerProject + `","name":"Partner app","role":"viewer"}]}` + "\n"
 	if response.Code != 200 || response.Body.String() != want || response.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("got HTTP %d, body %s", response.Code, response.Body)
 	}

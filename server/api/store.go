@@ -18,6 +18,21 @@ type user struct {
 type project struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
+	// Role is the signed-in user's role: owner, admin, editor or viewer.
+	Role string `json:"role"`
+}
+
+// Project roles (Postgres members.role). Viewers read; the others also write
+// saved reports and defined events.
+const (
+	roleOwner  = "owner"
+	roleAdmin  = "admin"
+	roleEditor = "editor"
+	roleViewer = "viewer"
+)
+
+func canWrite(role string) bool {
+	return role == roleOwner || role == roleAdmin || role == roleEditor
 }
 
 type session struct {
@@ -38,7 +53,8 @@ type authStore interface {
 // projectStore answers membership questions for project-scoped endpoints.
 type projectStore interface {
 	ProjectsForUser(ctx context.Context, userID string) ([]project, error)
-	IsMember(ctx context.Context, userID, projectID string) (bool, error)
+	// MemberRole returns the user's role in the project, or "" without membership.
+	MemberRole(ctx context.Context, userID, projectID string) (string, error)
 }
 
 type postgresStore struct{ db *sql.DB }
@@ -99,7 +115,7 @@ func (s postgresStore) DeleteSession(ctx context.Context, tokenHash []byte) erro
 }
 
 func (s postgresStore) ProjectsForUser(ctx context.Context, userID string) ([]project, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT p.id::text, p.name FROM projects p
+	rows, err := s.db.QueryContext(ctx, `SELECT p.id::text, p.name, m.role FROM projects p
 		JOIN members m ON m.project_id = p.id
 		WHERE m.user_id = $1 ORDER BY p.name, p.id`, userID)
 	if err != nil {
@@ -109,7 +125,7 @@ func (s postgresStore) ProjectsForUser(ctx context.Context, userID string) ([]pr
 	projects := []project{}
 	for rows.Next() {
 		var p project
-		if err := rows.Scan(&p.ID, &p.Name); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.Role); err != nil {
 			return nil, fmt.Errorf("scan project: %w", err)
 		}
 		projects = append(projects, p)
@@ -120,12 +136,15 @@ func (s postgresStore) ProjectsForUser(ctx context.Context, userID string) ([]pr
 	return projects, nil
 }
 
-func (s postgresStore) IsMember(ctx context.Context, userID, projectID string) (bool, error) {
-	var member bool
-	err := s.db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM members WHERE project_id = $1 AND user_id = $2)",
-		projectID, userID).Scan(&member)
-	if err != nil {
-		return false, fmt.Errorf("check membership: %w", err)
+func (s postgresStore) MemberRole(ctx context.Context, userID, projectID string) (string, error) {
+	var role string
+	err := s.db.QueryRowContext(ctx, "SELECT role FROM members WHERE project_id = $1 AND user_id = $2",
+		projectID, userID).Scan(&role)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
 	}
-	return member, nil
+	if err != nil {
+		return "", fmt.Errorf("check membership: %w", err)
+	}
+	return role, nil
 }

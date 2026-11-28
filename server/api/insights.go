@@ -27,6 +27,7 @@ type insightsPoint struct {
 type insightsSeriesResult struct {
 	Label          string          `json:"label"`
 	Event          string          `json:"event"`
+	DefinedEventID *string         `json:"defined_event_id,omitempty"`
 	Measure        string          `json:"measure"`
 	BreakdownValue *string         `json:"breakdown_value"`
 	Total          float64         `json:"total"`
@@ -78,7 +79,7 @@ type insightsSQL struct {
 // the range are not the sum of per-bucket uniques.
 func buildInsightsSQL(projectID string, q insightsQuery, series insightsSeries, rng dateRange) insightsSQL {
 	p := newSQLParams(projectID)
-	where := []string{"event = " + p.bind("String", series.Event), p.filtersSQL(q.Filters), p.filtersSQL(series.Filters)}
+	where := []string{series.ref.sql(p), p.filtersSQL(q.Filters), p.filtersSQL(series.Filters)}
 	var extra []sourceColumn
 	bd := "''"
 	if q.Breakdown != nil {
@@ -197,15 +198,16 @@ func (s clickHouseAnalytics) insightsSeries(ctx context.Context, projectID strin
 	})
 	results := make([]insightsSeriesResult, 0, len(totals))
 	for _, total := range totals {
-		result := insightsSeriesResult{Label: series.Event, Event: series.Event, Measure: series.Measure,
-			Total: total.Value, Points: make([]insightsPoint, len(grid))}
+		name := series.ref.name()
+		result := insightsSeriesResult{Label: name, Event: name, DefinedEventID: series.ref.definedEventID(),
+			Measure: series.Measure, Total: total.Value, Points: make([]insightsPoint, len(grid))}
 		if q.Breakdown != nil {
 			value := total.BD
 			if value == "" {
 				value = noneBreakdownValue
 			}
 			result.BreakdownValue = &value
-			result.Label = series.Event + " · " + value
+			result.Label = name + " · " + value
 		}
 		for i, t := range grid {
 			result.Points[i] = insightsPoint{T: t, V: points[total.BD][t]}

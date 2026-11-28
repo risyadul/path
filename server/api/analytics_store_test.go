@@ -148,7 +148,7 @@ func TestRetentionStoreListsEveryCohort(t *testing.T) {
 	reader := &lockedReader{results: []sqlResult{
 		{"sumForEach", []string{`{"cohort_start":"2026-11-09","size":3,"vals":[2,1]}`}},
 	}}
-	q, err := retentionRequest{DateFrom: "2026-11-04", DateTo: "2026-11-17", StartEvent: "a", ReturnEvent: "b",
+	q, err := retentionRequest{DateFrom: "2026-11-04", DateTo: "2026-11-17", StartEvent: namedEvent("a"), ReturnEvent: namedEvent("b"),
 		Period: periodWeek, Periods: 2}.validate()
 	if err != nil {
 		t.Fatal(err)
@@ -241,7 +241,8 @@ func TestPickerStores(t *testing.T) {
 		{"JSONExtractKeys", []string{`{"key":"plan"}`}},
 	}}
 	names, err := clickHouseAnalytics{client: reader}.EventNames(t.Context(), testProjectID, "", 50)
-	if err != nil || len(names) != 1 || names[0] != (eventName{"Order Created", "track", 12, "2026-11-18T11:06:40.000Z"}) {
+	if err != nil || len(names) != 1 || names[0].Event != "Order Created" || names[0].Type != "track" || names[0].Kind != "event" ||
+		names[0].Count30d != 12 || names[0].LastSeen == nil || *names[0].LastSeen != "2026-11-18T11:06:40.000Z" || names[0].DefinedEventID != nil {
 		t.Fatalf("names %+v, %v", names, err)
 	}
 	keys, err := clickHouseAnalytics{client: reader}.PropertyKeys(t.Context(), testProjectID, "")

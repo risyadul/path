@@ -54,19 +54,20 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		logger.Warn("session cookies are sent without the Secure attribute; use only for localhost development")
 	}
 	handler := newHandler(&api{
-		logger:       logger,
-		auth:         store,
-		projects:     store,
-		events:       clickHouseEvents{client: client},
-		analytics:    clickHouseAnalytics{client: client},
-		reports:      store,
-		passwords:    passwords,
-		limiter:      newLoginLimiter(time.Now),
-		cookie:       cookieConfig{insecure: cfg.insecureCookies},
-		trustedProxy: cfg.trustedProxy,
-		now:          time.Now,
-		clickHouse:   client.Ping,
-		postgres:     db.PingContext,
+		logger:        logger,
+		auth:          store,
+		projects:      store,
+		events:        clickHouseEvents{client: client},
+		analytics:     clickHouseAnalytics{client: client},
+		reports:       store,
+		definedEvents: store,
+		passwords:     passwords,
+		limiter:       newLoginLimiter(time.Now),
+		cookie:        cookieConfig{insecure: cfg.insecureCookies},
+		trustedProxy:  cfg.trustedProxy,
+		now:           time.Now,
+		clickHouse:    client.Ping,
+		postgres:      db.PingContext,
 	})
 
 	server := &http.Server{

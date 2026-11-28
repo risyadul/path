@@ -16,19 +16,33 @@ type projectHandler func(http.ResponseWriter, *http.Request, user, string)
 // requireMember authenticates the request and checks project membership.
 // Unknown projects and projects the user cannot see both return 404.
 func (a *api) requireMember(next projectHandler) http.HandlerFunc {
+	return a.requireProjectRole(false, next)
+}
+
+// requireWriter is requireMember for changes: viewers get 403 forbidden.
+func (a *api) requireWriter(next projectHandler) http.HandlerFunc {
+	return a.requireProjectRole(true, next)
+}
+
+func (a *api) requireProjectRole(write bool, next projectHandler) http.HandlerFunc {
 	return a.requireSession(func(w http.ResponseWriter, r *http.Request, current user) {
 		projectID, ok := canonicalUUID(r.PathValue("projectId"))
 		if !ok {
 			writeNotFound(w)
 			return
 		}
-		member, err := a.projects.IsMember(r.Context(), current.ID, projectID)
+		role, err := a.projects.MemberRole(r.Context(), current.ID, projectID)
 		if err != nil {
 			writeInternal(w, a.logger, r, err)
 			return
 		}
-		if !member {
+		if role == "" {
 			writeNotFound(w)
+			return
+		}
+		if write && !canWrite(role) {
+			writeError(w, http.StatusForbidden, "forbidden",
+				"Viewers can read this project but not change it. Ask a project admin for edit access.")
 			return
 		}
 		next(w, r, current, projectID)

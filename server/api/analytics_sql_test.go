@@ -107,8 +107,8 @@ func TestGoldenFunnelSQL(t *testing.T) {
 }
 
 func TestGoldenRetentionSQL(t *testing.T) {
-	q := mustValidate[retentionQuery](t, retentionRequest{DateFrom: "2026-11-04", DateTo: "2026-11-10", StartEvent: "Signed Up",
-		ReturnEvent: "Order Created", Period: periodWeek, Periods: 3, Filters: hostileFilters()})
+	q := mustValidate[retentionQuery](t, retentionRequest{DateFrom: "2026-11-04", DateTo: "2026-11-10", StartEvent: namedEvent("Signed Up"),
+		ReturnEvent: namedEvent("Order Created"), Period: periodWeek, Periods: 3, Filters: hostileFilters()})
 	sql, params := buildRetentionSQL(testProjectID, q)
 	assertNoInterpolation(t, sql, params)
 	checkGolden(t, "retention_weekly", sql, params)

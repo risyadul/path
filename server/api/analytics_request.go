@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -202,9 +203,12 @@ const (
 )
 
 type insightsSeries struct {
-	Event   string   `json:"event"`
-	Measure string   `json:"measure"`
-	Filters []filter `json:"filters"`
+	Event          string   `json:"event"`
+	DefinedEventID string   `json:"defined_event_id"`
+	Measure        string   `json:"measure"`
+	Filters        []filter `json:"filters"`
+
+	ref eventRef
 }
 
 type insightsRequest struct {
@@ -238,10 +242,13 @@ func (r insightsRequest) validate() (insightsQuery, error) {
 	if len(r.Series) < 1 || len(r.Series) > maxSeries {
 		return insightsQuery{}, invalid("series must hold 1 to %d items.", maxSeries)
 	}
+	r.Series = slices.Clone(r.Series)
 	for i, s := range r.Series {
-		if err := validateEvent(s.Event, fmt.Sprintf("series[%d].event", i)); err != nil {
+		ref, err := newEventRef(s.Event, s.DefinedEventID, fmt.Sprintf("series[%d]", i), fmt.Sprintf("series[%d].event", i))
+		if err != nil {
 			return insightsQuery{}, err
 		}
+		r.Series[i].ref = ref
 		switch s.Measure {
 		case measureTotal, measureUniques, measurePerUser:
 		default:
@@ -260,11 +267,22 @@ func (r insightsRequest) validate() (insightsQuery, error) {
 	return insightsQuery{insightsRequest: r, rng: rng}, nil
 }
 
+func (q *insightsQuery) eventRefs() []*eventRef {
+	refs := make([]*eventRef, len(q.Series))
+	for i := range q.Series {
+		refs[i] = &q.Series[i].ref
+	}
+	return refs
+}
+
 // Funnels
 
 type funnelStep struct {
-	Event   string   `json:"event"`
-	Filters []filter `json:"filters"`
+	Event          string   `json:"event"`
+	DefinedEventID string   `json:"defined_event_id"`
+	Filters        []filter `json:"filters"`
+
+	ref eventRef
 }
 
 type funnelRequest struct {
@@ -289,10 +307,13 @@ func (r funnelRequest) validate() (funnelQuery, error) {
 	if len(r.Steps) < minFunnelSteps || len(r.Steps) > maxFunnelSteps {
 		return funnelQuery{}, invalid("steps must hold %d to %d items.", minFunnelSteps, maxFunnelSteps)
 	}
+	r.Steps = slices.Clone(r.Steps)
 	for i, s := range r.Steps {
-		if err := validateEvent(s.Event, fmt.Sprintf("steps[%d].event", i)); err != nil {
+		ref, err := newEventRef(s.Event, s.DefinedEventID, fmt.Sprintf("steps[%d]", i), fmt.Sprintf("steps[%d].event", i))
+		if err != nil {
 			return funnelQuery{}, err
 		}
+		r.Steps[i].ref = ref
 		if err := validateFilters(s.Filters, fmt.Sprintf("steps[%d].filters", i)); err != nil {
 			return funnelQuery{}, err
 		}
@@ -309,6 +330,14 @@ func (r funnelRequest) validate() (funnelQuery, error) {
 	return funnelQuery{funnelRequest: r, rng: rng}, nil
 }
 
+func (q *funnelQuery) eventRefs() []*eventRef {
+	refs := make([]*eventRef, len(q.Steps))
+	for i := range q.Steps {
+		refs[i] = &q.Steps[i].ref
+	}
+	return refs
+}
+
 // Retention
 
 const (
@@ -317,18 +346,19 @@ const (
 )
 
 type retentionRequest struct {
-	DateFrom    string   `json:"date_from"`
-	DateTo      string   `json:"date_to"`
-	StartEvent  string   `json:"start_event"`
-	ReturnEvent string   `json:"return_event"`
-	Period      string   `json:"period"`
-	Periods     int      `json:"periods"`
-	Filters     []filter `json:"filters"`
+	DateFrom    string     `json:"date_from"`
+	DateTo      string     `json:"date_to"`
+	StartEvent  eventField `json:"start_event"`
+	ReturnEvent eventField `json:"return_event"`
+	Period      string     `json:"period"`
+	Periods     int        `json:"periods"`
+	Filters     []filter   `json:"filters"`
 }
 
 type retentionQuery struct {
 	retentionRequest
-	rng dateRange
+	rng         dateRange
+	start, back eventRef
 }
 
 func (r retentionRequest) validate() (retentionQuery, error) {
@@ -336,10 +366,12 @@ func (r retentionRequest) validate() (retentionQuery, error) {
 	if err != nil {
 		return retentionQuery{}, err
 	}
-	if err := validateEvent(r.StartEvent, "start_event"); err != nil {
+	start, err := r.StartEvent.validate("start_event")
+	if err != nil {
 		return retentionQuery{}, err
 	}
-	if err := validateEvent(r.ReturnEvent, "return_event"); err != nil {
+	back, err := r.ReturnEvent.validate("return_event")
+	if err != nil {
 		return retentionQuery{}, err
 	}
 	switch r.Period {
@@ -357,5 +389,7 @@ func (r retentionRequest) validate() (retentionQuery, error) {
 	if err := validateFilters(r.Filters, "filters"); err != nil {
 		return retentionQuery{}, err
 	}
-	return retentionQuery{retentionRequest: r, rng: rng}, nil
+	return retentionQuery{retentionRequest: r, rng: rng, start: start, back: back}, nil
 }
+
+func (q *retentionQuery) eventRefs() []*eventRef { return []*eventRef{&q.start, &q.back} }

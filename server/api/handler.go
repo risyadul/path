@@ -10,19 +10,20 @@ import (
 )
 
 type api struct {
-	logger       *slog.Logger
-	auth         authStore
-	projects     projectStore
-	events       eventStore
-	analytics    analyticsStore
-	reports      reportStore
-	passwords    *passwordChecker
-	limiter      *loginLimiter
-	cookie       cookieConfig
-	trustedProxy netip.Addr
-	now          func() time.Time
-	clickHouse   func(context.Context) error
-	postgres     func(context.Context) error
+	logger        *slog.Logger
+	auth          authStore
+	projects      projectStore
+	events        eventStore
+	analytics     analyticsStore
+	reports       reportStore
+	definedEvents definedEventStore
+	passwords     *passwordChecker
+	limiter       *loginLimiter
+	cookie        cookieConfig
+	trustedProxy  netip.Addr
+	now           func() time.Time
+	clickHouse    func(context.Context) error
+	postgres      func(context.Context) error
 }
 
 func newHandler(a *api) http.Handler {
@@ -48,9 +49,14 @@ func newHandler(a *api) http.Handler {
 	mux.HandleFunc("GET "+project+"/persons/{personId}", a.requireMember(a.person))
 	mux.HandleFunc("GET "+project+"/persons/{personId}/events", a.requireMember(a.personEvents))
 	mux.HandleFunc("GET "+project+"/reports", a.requireMember(a.listReports))
-	mux.HandleFunc("POST "+project+"/reports", a.requireMember(a.createReport))
-	mux.HandleFunc("PUT "+project+"/reports/{reportId}", a.requireMember(a.updateReport))
-	mux.HandleFunc("DELETE "+project+"/reports/{reportId}", a.requireMember(a.deleteReport))
+	mux.HandleFunc("POST "+project+"/reports", a.requireWriter(a.createReport))
+	mux.HandleFunc("PUT "+project+"/reports/{reportId}", a.requireWriter(a.updateReport))
+	mux.HandleFunc("DELETE "+project+"/reports/{reportId}", a.requireWriter(a.deleteReport))
+	mux.HandleFunc("GET "+project+"/defined-events", a.requireMember(a.listDefinedEvents))
+	mux.HandleFunc("POST "+project+"/defined-events", a.requireWriter(a.createDefinedEvent))
+	mux.HandleFunc("POST "+project+"/defined-events/preview", a.requireMember(a.previewDefinedEvent))
+	mux.HandleFunc("PUT "+project+"/defined-events/{definedEventId}", a.requireWriter(a.updateDefinedEvent))
+	mux.HandleFunc("DELETE "+project+"/defined-events/{definedEventId}", a.requireWriter(a.deleteDefinedEvent))
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeNotFound(w)
 	})

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -23,6 +24,8 @@ const (
 	testProjectID = "22222222-2222-4222-8222-222222222222"
 	otherProject  = "33333333-3333-4333-8333-333333333333"
 	testPersonID  = "55555555-5555-4555-8555-555555555555"
+	// viewerProject is a project the test user can read but not change.
+	viewerProject = "66666666-6666-4666-8666-666666666666"
 )
 
 var testHashParams = password.Params{MemoryKiB: 64, Passes: 1, Lanes: 1}
@@ -86,11 +89,21 @@ func (fakeProjectStore) ProjectsForUser(_ context.Context, userID string) ([]pro
 	if userID != testUserID {
 		return []project{}, nil
 	}
-	return []project{{ID: testProjectID, Name: "Consumer app"}}, nil
+	return []project{{ID: testProjectID, Name: "Consumer app", Role: roleOwner},
+		{ID: viewerProject, Name: "Partner app", Role: roleViewer}}, nil
 }
 
-func (fakeProjectStore) IsMember(_ context.Context, userID, projectID string) (bool, error) {
-	return userID == testUserID && projectID == testProjectID, nil
+func (fakeProjectStore) MemberRole(_ context.Context, userID, projectID string) (string, error) {
+	if userID != testUserID {
+		return "", nil
+	}
+	switch projectID {
+	case testProjectID:
+		return roleOwner, nil
+	case viewerProject:
+		return roleViewer, nil
+	}
+	return "", nil
 }
 
 type liveCall struct {
@@ -138,7 +151,8 @@ func (f *fakeAnalytics) record(call string, q any) error {
 }
 
 func (f *fakeAnalytics) EventNames(_ context.Context, _ string, search string, limit int) ([]eventName, error) {
-	return []eventName{{Event: "Order Created", Type: "track", Count30d: 3, LastSeen: formatMillis(0)}},
+	seen := formatMillis(0)
+	return []eventName{{Event: "Order Created", Type: "track", Kind: eventNameKindEvent, Count30d: 3, LastSeen: &seen}},
 		f.record("EventNames", [2]any{search, limit})
 }
 
@@ -167,6 +181,20 @@ func (f *fakeAnalytics) Person(_ context.Context, _ string, personID string) (pe
 		return personDetail{}, errNotFound
 	}
 	return personDetail{PersonID: personID, AnonymousIDs: []string{}, Properties: json.RawMessage(`{}`)}, f.record("Person", personID)
+}
+
+func (f *fakeAnalytics) PreviewDefinedEvent(_ context.Context, _ string, rule definedRule, rng dateRange) (definedPreview, error) {
+	return definedPreview{Total: 2, Days: []previewDay{{Date: rng.from.Format(time.DateOnly), Count: 2}}, Samples: []previewSample{}},
+		f.record("PreviewDefinedEvent", [2]any{rule, rng})
+}
+
+func (f *fakeAnalytics) DefinedEventStats(_ context.Context, _ string, events []definedEvent) ([]eventName, error) {
+	names := make([]eventName, len(events))
+	for i, d := range events {
+		names[i] = definedEventName(d)
+		names[i].Count30d = 7
+	}
+	return names, f.record("DefinedEventStats", len(events))
 }
 
 func (f *fakeAnalytics) PersonEvents(_ context.Context, _ string, personID string, before *keysetCursor, limit int) (personEventsResponse, error) {
@@ -222,12 +250,91 @@ func (f *fakeReports) DeleteReport(_ context.Context, projectID, reportID string
 	return nil
 }
 
+// fakeDefinedEvents keeps defined events in memory, keyed by project and ID.
+type fakeDefinedEvents struct {
+	mu     sync.Mutex
+	events map[string]definedEvent
+	next   int
+}
+
+func (f *fakeDefinedEvents) ListDefinedEvents(_ context.Context, projectID string) ([]definedEvent, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	list := []definedEvent{}
+	for key, d := range f.events {
+		if strings.HasPrefix(key, projectID+"/") {
+			list = append(list, d)
+		}
+	}
+	slices.SortFunc(list, func(a, b definedEvent) int { return strings.Compare(a.Name, b.Name) })
+	return list, nil
+}
+
+func (f *fakeDefinedEvents) DefinedEventsByID(_ context.Context, projectID string, ids []string) ([]definedEvent, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var found []definedEvent
+	for _, id := range ids {
+		if d, ok := f.events[projectID+"/"+id]; ok {
+			found = append(found, d)
+		}
+	}
+	return found, nil
+}
+
+func (f *fakeDefinedEvents) nameTaken(projectID, id, name string) bool {
+	for key, d := range f.events {
+		if strings.HasPrefix(key, projectID+"/") && d.ID != id && strings.EqualFold(d.Name, name) {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *fakeDefinedEvents) CreateDefinedEvent(_ context.Context, projectID, _ string, in definedEventInput) (definedEvent, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.nameTaken(projectID, "", in.Name) {
+		return definedEvent{}, errDefinedEventNameTaken
+	}
+	f.next++
+	d := definedEvent{ID: fmt.Sprintf("77777777-7777-4777-8777-%012d", f.next), Name: in.Name, Description: in.Description,
+		Rule: in.Rule, rule: in.rule}
+	f.events[projectID+"/"+d.ID] = d
+	return d, nil
+}
+
+func (f *fakeDefinedEvents) UpdateDefinedEvent(_ context.Context, projectID, id string, in definedEventInput) (definedEvent, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.events[projectID+"/"+id]; !ok {
+		return definedEvent{}, errNotFound
+	}
+	if f.nameTaken(projectID, id, in.Name) {
+		return definedEvent{}, errDefinedEventNameTaken
+	}
+	d := definedEvent{ID: id, Name: in.Name, Description: in.Description, Rule: in.Rule, rule: in.rule}
+	f.events[projectID+"/"+id] = d
+	return d, nil
+}
+
+func (f *fakeDefinedEvents) DeleteDefinedEvent(_ context.Context, projectID, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.events[projectID+"/"+id]; !ok {
+		return errNotFound
+	}
+	delete(f.events, projectID+"/"+id)
+	return nil
+}
+
 type testServer struct {
 	handler   http.Handler
 	auth      *fakeAuthStore
 	events    *fakeEventStore
 	analytics *fakeAnalytics
 	reports   *fakeReports
+	defined   *fakeDefinedEvents
 	clock     *fakeClock
 }
 
@@ -246,22 +353,24 @@ func newTestServer(t *testing.T) *testServer {
 	events := &fakeEventStore{detail: map[string]event{}}
 	analytics := &fakeAnalytics{}
 	reports := &fakeReports{reports: map[string]savedReport{}}
+	defined := &fakeDefinedEvents{events: map[string]definedEvent{}}
 	ok := func(context.Context) error { return nil }
 	handler := newHandler(&api{
-		logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
-		auth:       auth,
-		projects:   fakeProjectStore{},
-		events:     events,
-		analytics:  analytics,
-		reports:    reports,
-		passwords:  checker,
-		limiter:    newLoginLimiter(clock.now),
-		cookie:     cookieConfig{},
-		now:        clock.now,
-		clickHouse: ok,
-		postgres:   ok,
+		logger:        slog.New(slog.NewTextHandler(io.Discard, nil)),
+		auth:          auth,
+		projects:      fakeProjectStore{},
+		events:        events,
+		analytics:     analytics,
+		reports:       reports,
+		definedEvents: defined,
+		passwords:     checker,
+		limiter:       newLoginLimiter(clock.now),
+		cookie:        cookieConfig{},
+		now:           clock.now,
+		clickHouse:    ok,
+		postgres:      ok,
 	})
-	return &testServer{handler: handler, auth: auth, events: events, analytics: analytics, reports: reports, clock: clock}
+	return &testServer{handler: handler, auth: auth, events: events, analytics: analytics, reports: reports, defined: defined, clock: clock}
 }
 
 type request struct {

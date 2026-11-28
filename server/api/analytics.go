@@ -20,6 +20,8 @@ type analyticsStore interface {
 	Persons(ctx context.Context, projectID string, q personsQuery) (personsResponse, error)
 	Person(ctx context.Context, projectID, personID string) (personDetail, error)
 	PersonEvents(ctx context.Context, projectID, personID string, before *keysetCursor, limit int) (personEventsResponse, error)
+	PreviewDefinedEvent(ctx context.Context, projectID string, rule definedRule, rng dateRange) (definedPreview, error)
+	DefinedEventStats(ctx context.Context, projectID string, events []definedEvent) ([]eventName, error)
 }
 
 type clickHouseAnalytics struct{ client rowReader }
@@ -66,6 +68,17 @@ func queryHandler[R validatable[Q], Q any, Out any](a *api, run func(context.Con
 		if err != nil {
 			writeRequestError(w, err)
 			return
+		}
+		if withRefs, ok := any(&q).(eventRefQuery); ok {
+			if err := a.resolveEventRefs(r.Context(), projectID, withRefs.eventRefs()); err != nil {
+				var invalidRequest requestError
+				if errors.As(err, &invalidRequest) {
+					writeRequestError(w, err)
+				} else {
+					writeInternal(w, a.logger, r, err)
+				}
+				return
+			}
 		}
 		result, err := run(r.Context(), projectID, q)
 		if err != nil {
