@@ -46,6 +46,8 @@ func provisionPostgresRole(ctx context.Context, tx pgx.Tx, database, password st
 		"GRANT USAGE ON SCHEMA public TO path_api",
 		"GRANT SELECT ON users, projects, members TO path_api",
 		"GRANT SELECT, INSERT, UPDATE, DELETE ON sessions TO path_api",
+		// Saved reports are the dashboard's only analytics write.
+		"GRANT SELECT, INSERT, UPDATE, DELETE ON saved_reports TO path_api",
 	}
 	for _, query := range queries {
 		if _, err := tx.Exec(ctx, query); err != nil {
