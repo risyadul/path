@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router"
 
-export const Route = createFileRoute("/live")({
+export const Route = createFileRoute("/_app/live")({
   staticData: { title: "Live" },
-  component: () => <h1>Live</h1>,
+  component: () => <h1>Live events</h1>,
 })

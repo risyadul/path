@@ -1,6 +1,6 @@
-import { AppShell } from "@/components/app-shell"
+import { Toaster } from "@/components/ui/sonner"
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query"
-import { createRootRouteWithContext } from "@tanstack/react-router"
+import { createRootRouteWithContext, Outlet } from "@tanstack/react-router"
 
 interface RouterContext {
   queryClient: QueryClient
@@ -15,7 +15,8 @@ function RootRoute() {
 
   return (
     <QueryClientProvider client={queryClient}>
-      <AppShell />
+      <Outlet />
+      <Toaster position="bottom-right" />
     </QueryClientProvider>
   )
 }

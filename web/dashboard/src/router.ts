@@ -1,5 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query"
 import { createRouter, type RouterHistory } from "@tanstack/react-router"
+import { setUnauthorizedHandler } from "./lib/api"
+import { meQueryKey } from "./lib/api/auth"
 import { routeTree } from "./routeTree.gen"
 
 export function createDashboardRouter(
@@ -15,6 +17,19 @@ export function createDashboardRouter(
     // search-only changes (so filter controls keep focus); move it on page changes.
     if (!fromLocation || !pathChanged) return
     document.getElementById("main")?.focus({ preventScroll: true })
+  })
+
+  // A 401 from any request means the session ended: forget the user and go to
+  // sign-in, coming back to the same page afterwards.
+  setUnauthorizedHandler(() => {
+    queryClient.removeQueries({ queryKey: meQueryKey })
+    const { pathname, href } = router.state.location
+    if (pathname === "/login") return
+    void router.navigate({
+      to: "/login",
+      search: { redirect: href },
+      replace: true,
+    })
   })
 
   return router
