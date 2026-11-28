@@ -4,6 +4,7 @@ import type {
   InsightsSeries,
   RetentionResult,
 } from "@/lib/api/analysis"
+import type { Person, PersonSummary } from "@/lib/api/persons"
 
 /** Dense daily points over Nov 1–4, 2026. */
 export function points(values: readonly number[], start = "2026-11-01") {
@@ -144,4 +145,39 @@ export const retentionResult: RetentionResult = {
     { start: "2026-11-02", size: 100, values: [100, 20] },
     { start: "2026-11-03", size: 50, values: [50] },
   ],
+}
+
+export const personSummaries: PersonSummary[] = [
+  {
+    person_id: "5a2b7c1e-1111-4222-8333-944455556666",
+    user_id: "u_40210",
+    first_seen: "2026-10-02T08:00:00Z",
+    last_seen: "2026-11-29T03:59:00Z",
+    event_count: 1204,
+  },
+  {
+    person_id: "7b3c8d2f-2222-4333-8444-a55566667777",
+    user_id: null,
+    first_seen: "2026-11-28T10:00:00Z",
+    last_seen: "2026-11-29T03:10:00Z",
+    event_count: 12,
+  },
+]
+
+export const person: Person = {
+  person_id: "5a2b7c1e-1111-4222-8333-944455556666",
+  user_id: "u_40210",
+  anonymous_ids: [
+    "c2b9e07a-928f-4125-ab13-bc76f8051ac3",
+    "0f4c3b2a-0000-4000-8000-000000000042",
+  ],
+  first_seen: "2026-10-02T08:00:00Z",
+  last_seen: "2026-11-29T03:59:00Z",
+  event_count: 1204,
+  properties: { plan: "pro" },
+  last_context: {
+    app: { version: "2.14.0", build: "214" },
+    os: { name: "Android", version: "16" },
+    locale: "id-ID",
+  },
 }

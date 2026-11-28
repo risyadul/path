@@ -9,6 +9,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type ReactNode,
 } from "react"
 import { EventDetail } from "./event-detail"
 import { EventTypeTag } from "./event-type"
@@ -21,20 +22,30 @@ const AT_TOP_PX = 4
 export const ROW_GRID =
   "grid items-center gap-x-2 pr-4 pl-2 grid-cols-[1.25rem_5.5rem_5.5rem_minmax(0,1fr)_2rem] lg:gap-x-3 lg:pr-6 lg:pl-4 lg:grid-cols-[1.75rem_6.75rem_7.5rem_minmax(11rem,1.5fr)_minmax(8rem,1fr)_minmax(8rem,1fr)_minmax(9rem,0.9fr)_3.5rem]"
 
+/** The same grid without the User column, for one person's own activity. */
+export const ROW_GRID_WITHOUT_USER =
+  "grid items-center gap-x-2 pr-4 pl-2 grid-cols-[1.25rem_5.5rem_5.5rem_minmax(0,1fr)_2rem] lg:gap-x-3 lg:pr-6 lg:pl-4 lg:grid-cols-[1.75rem_6.75rem_7.5rem_minmax(11rem,1.5fr)_minmax(8rem,1fr)_minmax(9rem,0.9fr)_3.5rem]"
+
+const gridFor = (showUser: boolean) =>
+  showUser ? ROW_GRID : ROW_GRID_WITHOUT_USER
+
 const wideOnly = "max-lg:hidden"
 
-export function EventListHeader() {
+export function EventListHeader({ showUser = true }: { showUser?: boolean }) {
   return (
     <div
       aria-hidden="true"
-      className={cn(ROW_GRID, "caps h-8 shrink-0 border-b border-rule")}
+      className={cn(
+        gridFor(showUser),
+        "caps h-8 shrink-0 border-b border-rule",
+      )}
     >
       <span />
       <span>Time</span>
       <span>Type</span>
       <span>Event</span>
       <span className={wideOnly}>Screen</span>
-      <span className={wideOnly}>User</span>
+      {showUser ? <span className={wideOnly}>User</span> : null}
       <span className={wideOnly}>App · OS</span>
       <span className="text-right">Props</span>
     </div>
@@ -46,6 +57,7 @@ const EventRow = memo(function EventRow({
   index,
   expanded,
   fresh,
+  showUser,
   onToggle,
   onKeyDown,
 }: {
@@ -53,6 +65,7 @@ const EventRow = memo(function EventRow({
   index: number
   expanded: boolean
   fresh: boolean
+  showUser: boolean
   onToggle: (id: string) => void
   onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => void
 }) {
@@ -72,7 +85,7 @@ const EventRow = memo(function EventRow({
         }}
         onKeyDown={onKeyDown}
         className={cn(
-          ROW_GRID,
+          gridFor(showUser),
           "relative h-8 w-full cursor-pointer text-left shadow-[inset_0_-1px_0_var(--rule)] transition-colors duration-(--duration-fast) ease-out hover:bg-surface-hover focus-visible:-outline-offset-2",
           expanded && "bg-surface-sunken",
           "[&>span]:min-w-0 [&>span]:truncate",
@@ -101,13 +114,15 @@ const EventRow = memo(function EventRow({
         <span className={cn(wideOnly, "text-text-muted")}>
           {event.screen.name}
         </span>
-        <span className={wideOnly}>
-          {event.user_id ?? (
-            <span className="font-mono text-xs text-text-subtle">
-              anon {shortId(event.anonymous_id)}
-            </span>
-          )}
-        </span>
+        {showUser ? (
+          <span className={wideOnly}>
+            {event.user_id ?? (
+              <span className="font-mono text-xs text-text-subtle">
+                anon {shortId(event.anonymous_id)}
+              </span>
+            )}
+          </span>
+        ) : null}
         <span className={cn(wideOnly, "text-text-muted")}>
           {event.context.app.version} · {event.context.os.name}{" "}
           {event.context.os.version}
@@ -144,9 +159,15 @@ function leadingFreshCount(
 export function EventList({
   events,
   fresh,
+  footer,
+  showUser = true,
 }: {
   events: readonly PathEvent[]
   fresh: ReadonlySet<string>
+  /** Hide the User column when every row belongs to the same person. */
+  showUser?: boolean
+  /** Rendered after the rows inside the scroller, for "load older" controls. */
+  footer?: ReactNode
 }) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set())
@@ -230,7 +251,7 @@ export function EventList({
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
-      <EventListHeader />
+      <EventListHeader showUser={showUser} />
       {unseen > 0 ? (
         <button
           type="button"
@@ -270,6 +291,7 @@ export function EventList({
                   index={item.index}
                   expanded={expanded.has(event.event_id)}
                   fresh={fresh.has(event.event_id)}
+                  showUser={showUser}
                   onToggle={onToggle}
                   onKeyDown={onRowKeyDown}
                 />
@@ -277,6 +299,7 @@ export function EventList({
             )
           })}
         </ul>
+        {footer}
       </div>
     </div>
   )

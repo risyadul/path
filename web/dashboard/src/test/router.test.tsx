@@ -27,13 +27,11 @@ const destinations = [
 ] as const
 
 const placeholders = destinations.filter(
-  ([label]) => !["Live", "Insights", "Funnels", "Retention"].includes(label),
+  ([label]) =>
+    !["Live", "Insights", "Funnels", "Retention", "Users"].includes(label),
 )
 
-const detailDestinations = [
-  ["User", "/users/example", "Users"],
-  ["Replay", "/replays/example", "Replays"],
-] as const
+const detailDestinations = [["Replay", "/replays/example", "Replays"]] as const
 
 function signedIn(overrides = {}) {
   return installApi({
