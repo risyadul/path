@@ -56,8 +56,15 @@ class PathApiTest {
         Path.track("Before Opt In")
         Path.optIn()
         Path.register(mapOf("build" to "test"))
+        Path.register(null)
+        Path.unregister(null)
+        Path.screen(null)
         Path.screen("Home")
-        Path.track("Tapped", mapOf("button" to "pay", "count" to 2))
+        Path.track(null)
+        Path.track("Changed While Copied", ChangingMap)
+        Path.track("Tapped", javaMap("button" to "pay", "count" to 2, null to "skipped", "none" to null))
+        Path.alias(null)
+        Path.identify(null)
         Path.identify("user-1", mapOf("plan" to "pro"))
         Path.flush()
 
@@ -74,6 +81,18 @@ class PathApiTest {
         assertEquals("user-1", received[2]["user_id"])
         assertFalse("kill switch tripped", KillSwitch.isTripped)
         assertTrue(server.requestCount >= 2)
+    }
+
+    /** A Java map with a null key, which Kotlin's type system would not allow. */
+    @Suppress("UNCHECKED_CAST")
+    private fun javaMap(vararg entries: Pair<String?, Any?>): Map<String, Any?> =
+        LinkedHashMap<String?, Any?>().apply { entries.forEach { put(it.first, it.second) } } as Map<String, Any?>
+
+    /** Behaves like a map another thread changes while Path copies it. */
+    private object ChangingMap : AbstractMap<String, Any?>() {
+        override val entries: Set<Map.Entry<String, Any?>>
+            get() = throw ConcurrentModificationException()
+        override val size: Int get() = 1
     }
 
     private fun acceptAll(request: RecordedRequest): MockResponse {

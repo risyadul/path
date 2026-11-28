@@ -31,7 +31,10 @@ Path.track("Order Created", mapOf("amount" to 120_000, "paid" to true))
 Path.flush()
 ```
 
-Java callers use the same static methods (`Path.track("Order Created", props)`).
+Java callers use the same static methods (`Path.track("Order Created", props)`). Every argument
+may be null: a null name, id, context or config ignores the call, a null map means no properties,
+and null or non-String map keys are skipped. A property map that another thread changes while it
+is being copied drops that one call.
 
 - **Threading.** Every call is safe on the main thread. It records the call time, copies the
   arguments and hands them to the `path-core` worker thread through a lock-free queue: no disk,

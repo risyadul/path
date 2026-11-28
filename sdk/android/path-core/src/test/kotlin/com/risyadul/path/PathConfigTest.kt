@@ -14,6 +14,8 @@ class PathConfigTest {
         assertFalse(PathConfig("wk", "http:///").isValid)
         assertFalse(PathConfig("wk", "ftp://path.example.com").isValid)
         assertFalse(PathConfig("wk", "path.example.com").isValid)
+        assertFalse(PathConfig(null, "https://path.example.com").isValid)
+        assertFalse(PathConfig("wk", null).isValid)
     }
 
     @Test

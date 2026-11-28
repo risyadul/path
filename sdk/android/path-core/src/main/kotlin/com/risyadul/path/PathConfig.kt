@@ -1,7 +1,8 @@
 package com.risyadul.path
 
 /**
- * Settings for [Path.init].
+ * Settings for [Path.init]. Null values from Java callers make the config invalid; [Path.init]
+ * then ignores it.
  *
  * @property writeKey the project write key. It is sent as a bearer token and never logged.
  * @property endpoint the collector base URL, for example `https://path.example.com`. Requests go
@@ -11,10 +12,16 @@ package com.risyadul.path
 public class PathConfig
     @JvmOverloads
     constructor(
-        public val writeKey: String,
-        public val endpoint: String,
+        writeKey: String?,
+        endpoint: String?,
         public val debugLogging: Boolean = false,
     ) {
+        /** The write key; empty when null was passed, which makes the config invalid. */
+        public val writeKey: String = writeKey.orEmpty()
+
+        /** The collector base URL; empty when null was passed, which makes the config invalid. */
+        public val endpoint: String = endpoint.orEmpty()
+
         /** A non-blank write key and an http(s) endpoint with a host. */
         internal val isValid: Boolean
             get() {
