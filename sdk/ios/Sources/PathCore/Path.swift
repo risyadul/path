@@ -57,8 +57,9 @@ public enum Path {
     Engine.shared.submit(.reset)
   }
 
-  /// Adds super properties sent with every later `track` and `screen` event. Event properties
-  /// with the same name take precedence.
+  /// Adds super properties sent with every later `track`, `screen` and autocaptured event.
+  /// Event properties with the same name take precedence, and when an event would exceed 254
+  /// properties, super properties are left out first.
   public static func register(_ properties: [String: String]) {
     Engine.shared.submit(.register(properties))
   }

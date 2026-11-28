@@ -80,10 +80,7 @@ package struct EventBuilder {
   }
 
   func merged(_ properties: [String: String], _ state: PathState) -> [String: String] {
-    guard !state.superProperties.isEmpty else { return Truncation.properties(properties) }
-    // Event properties win over super properties with the same name.
-    let combined = state.superProperties.merging(properties) { _, event in event }
-    return Truncation.properties(combined)
+    Truncation.eventProperties(properties, superProperties: state.superProperties)
   }
 
   private func touchSession(at date: Date, _ state: inout PathState) {

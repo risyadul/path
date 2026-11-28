@@ -27,4 +27,22 @@ package enum Truncation {
     }
     return result
   }
+
+  /// The properties of one event: its own `properties` first, then `superProperties` in name
+  /// order in the room left under the cap. Event properties win on a name clash and are never
+  /// crowded out. `superProperties` must already be truncated.
+  package static func eventProperties(
+    _ properties: [String: String], superProperties: [String: String]
+  ) -> [String: String] {
+    var result = self.properties(properties)
+    guard !superProperties.isEmpty else { return result }
+    var room = maxPropertyCount - result.count
+    for name in superProperties.keys.sorted() {
+      guard room > 0 else { break }
+      guard result[name] == nil, let value = superProperties[name] else { continue }
+      result[name] = value
+      room -= 1
+    }
+    return result
+  }
 }

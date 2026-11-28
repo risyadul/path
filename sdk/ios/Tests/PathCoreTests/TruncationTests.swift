@@ -43,4 +43,17 @@ struct TruncationTests {
     let result = Truncation.properties([base + "b": "second", base + "a": "first"])
     #expect(result == [base: "first"])
   }
+
+  @Test func eventPropertiesWinOverSuperPropertiesUnderTheCap() {
+    let superProperties = Dictionary(
+      uniqueKeysWithValues: (0..<254).map { (String(format: "a%03d", $0), "super") })
+    let own = Dictionary(uniqueKeysWithValues: (0..<10).map { ("z\($0)", "event") })
+      .merging(["a000": "event"]) { $1 }
+    let result = Truncation.eventProperties(own, superProperties: superProperties)
+    #expect(result.count == 254)
+    #expect(own.allSatisfy { result[$0.key] == "event" })
+    // The room left is filled with super properties in name order.
+    #expect(result["a001"] == "super" && result["a243"] == "super")
+    #expect(result["a244"] == nil)
+  }
 }

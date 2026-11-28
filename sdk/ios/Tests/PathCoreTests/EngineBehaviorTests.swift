@@ -121,6 +121,19 @@ struct EngineBehaviorTests {
     #expect(events[3]["properties"] as? [String: String] == ["tier": "event wins"])
   }
 
+  @Test func eventPropertiesAreNeverCrowdedOutBySuperProperties() throws {
+    let harness = EngineHarness()
+    harness.setUp()
+    harness.engine.submit(
+      .register(Dictionary(uniqueKeysWithValues: (0..<300).map { ("s\($0)", "super") })))
+    harness.engine.submit(.track("A", properties: ["zz_order": "7"]))
+
+    let properties = try #require(
+      try harness.pendingEvents().first?["properties"] as? [String: String])
+    #expect(properties.count == 254)
+    #expect(properties["zz_order"] == "7")
+  }
+
   @Test func rotatesTheSessionAfterThirtyMinutesIdle() throws {
     let harness = EngineHarness()
     harness.setUp()
