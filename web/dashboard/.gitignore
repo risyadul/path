@@ -1,0 +1,8 @@
+node_modules/
+dist/
+coverage/
+src/routeTree.gen.ts
+.env
+.env.*
+!.env.example
+.tanstack/

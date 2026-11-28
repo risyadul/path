@@ -1,0 +1,52 @@
+/* placeholder palette — replaced after design approval */
+
+:root {
+  color-scheme: light;
+
+  --surface: #ffffff;
+  --surface-raised: #f5f5f5;
+  --text: #171717;
+  --text-muted: #525252;
+  --border: #8a8a8a;
+  --accent: #404040;
+  --accent-foreground: #ffffff;
+  --danger: #303030;
+  --danger-foreground: #ffffff;
+  --warning: #494949;
+  --success: #3d3d3d;
+
+  --chart-1: #171717;
+  --chart-2: #292929;
+  --chart-3: #3d3d3d;
+  --chart-4: #505050;
+  --chart-5: #646464;
+  --chart-6: #777777;
+  --chart-7: #898989;
+  --chart-8: #9c9c9c;
+
+  --radius: 0.25rem;
+
+  @variant dark {
+    color-scheme: dark;
+
+    --surface: #171717;
+    --surface-raised: #262626;
+    --text: #f5f5f5;
+    --text-muted: #a3a3a3;
+    --border: #737373;
+    --accent: #d4d4d4;
+    --accent-foreground: #171717;
+    --danger: #e5e5e5;
+    --danger-foreground: #171717;
+    --warning: #c0c0c0;
+    --success: #cccccc;
+    --chart-1: #f5f5f5;
+    --chart-2: #e1e1e1;
+    --chart-3: #cdcdcd;
+    --chart-4: #b9b9b9;
+    --chart-5: #a5a5a5;
+    --chart-6: #919191;
+    --chart-7: #7d7d7d;
+    --chart-8: #696969;
+  }
+}
