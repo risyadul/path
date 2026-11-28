@@ -38,8 +38,8 @@ is being copied drops that one call.
 
 - **Threading.** Every call is safe on the main thread. It records the call time, copies the
   arguments and hands them to the `path-core` worker thread through a lock-free queue: no disk,
-  network or lock waits on the caller. `init` only starts that thread; the database, device info,
-  lifecycle and network callbacks are set up on it. The in-memory hand-off queue holds at most
+  network or lock waits on the caller. `init` registers the activity lifecycle callbacks and starts
+  that thread; the database, device info and network callback are set up on it. The in-memory hand-off queue holds at most
   5,000 calls and drops new calls beyond that.
 - **Consent.** Nothing is recorded or sent before `optIn()`. `optOut()` deletes queued events.
 - **Events** follow `spec/schema/v1/event.json`: UUIDv7 `event_id`, ISO-8601 timestamps with the
@@ -73,7 +73,9 @@ is being copied drops that one call.
 - **Safety.** Any internal throwable trips a process-wide kill switch; the SDK then stays inert
   and never throws into the app. With `debugLogging` (or `Path.setDebugLogging(true)`) the SDK logs
   to Logcat under the `Path` tag; logs never include properties, traits, ids or keys.
-- **Dependencies.** `androidx.lifecycle:lifecycle-process` only. Networking uses
+- **Dependencies.** None at runtime (`androidx.annotation` is compile-only). Foreground and
+  background come from `Application.ActivityLifecycleCallbacks` with a started-activity counter
+  that ignores configuration changes, registered in `init`. Networking uses
   `HttpURLConnection` and JSON is hand-written; no OkHttp, WorkManager or kotlinx-serialization.
   No consumer keep rules are needed (no reflection).
 

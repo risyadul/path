@@ -1,5 +1,6 @@
 package com.risyadul.path.internal
 
+import android.app.Application
 import android.content.Context
 import com.risyadul.path.BuildConfig
 import com.risyadul.path.PathConfig
@@ -18,7 +19,8 @@ import java.util.Random
 
 /**
  * Process-wide SDK instance. Construction and [start] are cheap enough for the main thread: they
- * allocate the worker and start its thread. Everything else is built on the worker in [boot].
+ * allocate the worker, register the activity callbacks and start the worker thread. Everything
+ * else is built on the worker in [boot].
  */
 internal class Runtime(
     private val context: Context,
@@ -33,6 +35,13 @@ internal class Runtime(
     val isRecording: Boolean get() = core?.isRecording ?: true
 
     fun start() {
+        // Registered on the calling (usually main) thread so no activity start is missed while
+        // the worker boots; the SDK's own threads never touch this list.
+        (context as? Application)?.let { application ->
+            AppLifecycle(application) { isForeground ->
+                submit(Command.Foreground(System.currentTimeMillis(), isForeground))
+            }.register()
+        }
         worker.start()
     }
 
@@ -91,7 +100,6 @@ internal class Runtime(
             )
         core = Core(parts).also(Core::start)
         network.start()
-        AppLifecycle { isForeground -> submit(Command.Foreground(clock(), isForeground)) }.register()
         PathLog.debug("Path started")
     }
 

@@ -36,7 +36,7 @@ kotlin {
 
 dependencies {
     compileOnly(libs.androidx.annotation)
-    implementation(libs.androidx.lifecycle.process)
+    testCompileOnly(libs.androidx.annotation)
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)
     testImplementation(libs.mockwebserver)
