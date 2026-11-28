@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { z } from "zod"
-import { ApiError, apiRequest } from "./index"
+import {
+  apiErrorCode,
+  ApiError,
+  apiRequest,
+  isApiErrorStatus,
+  setUnauthorizedHandler,
+} from "./index"
 
 const user = z.object({ id: z.string() })
 const emptyResponse = z.undefined()
@@ -8,6 +14,7 @@ const emptyResponse = z.undefined()
 const decode = (body: unknown) => user.parse(body)
 
 afterEach(() => {
+  setUnauthorizedHandler(undefined)
   vi.unstubAllEnvs()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
@@ -41,7 +48,7 @@ describe("apiRequest", () => {
     expect(new Headers(init?.headers).get("X-Path-Test")).toBe("yes")
   })
 
-  it("defaults to the dashboard origin and permits empty responses", async () => {
+  it("defaults to /api/v1 on the dashboard origin and permits empty responses", async () => {
     const fetch = vi
       .fn<typeof globalThis.fetch>()
       .mockResolvedValue(new Response(null, { status: 204 }))
@@ -56,7 +63,7 @@ describe("apiRequest", () => {
       }),
     ).resolves.toBeUndefined()
     expect(fetch.mock.calls[0]?.[0]).toEqual(
-      new URL("/health", window.location.origin),
+      new URL("/api/v1/health", window.location.origin),
     )
   })
 
@@ -209,5 +216,86 @@ describe("apiRequest", () => {
       apiRequest("/users", { decode, headers: { "Invalid Name": "value" } }),
     ).rejects.toMatchObject({ details: { kind: "configuration" } })
     expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it("sends cookies and marks mutating requests with the CSRF header", async () => {
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockImplementation(() =>
+        Promise.resolve(new Response(null, { status: 204 })),
+      )
+    vi.stubGlobal("fetch", fetch)
+    const ignore = () => undefined
+
+    await apiRequest("/me", { decode: ignore })
+    await apiRequest("/auth/login", { method: "post", decode: ignore })
+    await apiRequest("/things/1", { method: "DELETE", decode: ignore })
+
+    const calls = fetch.mock.calls.map(([, init]) => ({
+      method: init?.method,
+      credentials: init?.credentials,
+      csrf: new Headers(init?.headers).get("X-Path-CSRF"),
+    }))
+    expect(calls).toEqual([
+      { method: "GET", credentials: "include", csrf: null },
+      { method: "POST", credentials: "include", csrf: "1" },
+      { method: "DELETE", credentials: "include", csrf: "1" },
+    ])
+  })
+
+  it("reports an expired session to the unauthorized handler", async () => {
+    const onUnauthorized = vi.fn()
+    setUnauthorizedHandler(onUnauthorized)
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockImplementation(() =>
+          Promise.resolve(
+            Response.json(
+              { code: "unauthorized", message: "Sign in" },
+              { status: 401 },
+            ),
+          ),
+        ),
+    )
+
+    const request = apiRequest("/me", { decode })
+    await expect(request).rejects.toMatchObject({
+      details: { kind: "http", status: 401 },
+    })
+    expect(onUnauthorized).toHaveBeenCalledTimes(1)
+
+    await expect(
+      apiRequest("/auth/login", { decode, onUnauthorized: "throw" }),
+    ).rejects.toBeInstanceOf(ApiError)
+    expect(onUnauthorized).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not report other HTTP errors as an expired session", async () => {
+    const onUnauthorized = vi.fn()
+    setUnauthorizedHandler(onUnauthorized)
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response("nope", { status: 403 })),
+    )
+
+    await expect(apiRequest("/me", { decode })).rejects.toBeInstanceOf(ApiError)
+    expect(onUnauthorized).not.toHaveBeenCalled()
+  })
+
+  it("exposes the status and error code of an API error", () => {
+    const error = new ApiError("x", {
+      kind: "http",
+      status: 429,
+      body: { code: "rate_limited", message: "Slow down" },
+    })
+    expect(isApiErrorStatus(error, 429)).toBe(true)
+    expect(isApiErrorStatus(error, 401)).toBe(false)
+    expect(apiErrorCode(error)).toBe("rate_limited")
+    expect(apiErrorCode(new Error("x"))).toBeUndefined()
+    expect(
+      apiErrorCode(new ApiError("x", { kind: "http", status: 500, body: "x" })),
+    ).toBeUndefined()
   })
 })
