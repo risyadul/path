@@ -1,0 +1,18 @@
+public final class com/risyadul/path/compose/PathCompose {
+	public static final field $stable I
+	public static final field INSTANCE Lcom/risyadul/path/compose/PathCompose;
+	public static final fun install ()V
+	public static final fun trackNavigation (Landroidx/navigation/NavController;)V
+	public static final fun trackNavigation (Landroidx/navigation/NavController;Lcom/risyadul/path/compose/PathRouteNamer;)V
+	public static synthetic fun trackNavigation$default (Landroidx/navigation/NavController;Lcom/risyadul/path/compose/PathRouteNamer;ILjava/lang/Object;)V
+}
+
+public final class com/risyadul/path/compose/PathModifiers {
+	public static final fun pathId (Landroidx/compose/ui/Modifier;Ljava/lang/String;)Landroidx/compose/ui/Modifier;
+	public static final fun pathMask (Landroidx/compose/ui/Modifier;)Landroidx/compose/ui/Modifier;
+}
+
+public abstract interface class com/risyadul/path/compose/PathRouteNamer {
+	public abstract fun nameOf (Ljava/lang/String;)Ljava/lang/String;
+}
+
