@@ -97,6 +97,20 @@ class MockWebServerUploadTest {
         assertEquals(0L, second.events.count())
     }
 
+    @Test
+    fun consecutiveRequestsReuseTheKeepAliveConnection() {
+        repeat(2) { server.enqueue(json("""{"kill_switch":false,"blocked_app_versions":[]}""")) }
+        server.enqueue(json("""{"code":"invalid_write_key","message":"no"}""").setResponseCode(400))
+        server.enqueue(json("""{"kill_switch":false}"""))
+        val transport = UrlConnectionTransport()
+        val request = HttpRequest("GET", "$endpoint/v1/config", emptyMap())
+
+        repeat(4) { transport.execute(request) }
+
+        val sequence = (0 until 4).map { server.takeRequest(5, TimeUnit.SECONDS)!!.sequenceNumber }
+        assertEquals(listOf(0, 1, 2, 3), sequence)
+    }
+
     private fun optedInHarness(): CoreHarness =
         CoreHarness(database, UrlConnectionTransport(), endpoint = endpoint).also { it.send(Command.OptIn) }
 
