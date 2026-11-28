@@ -139,6 +139,19 @@ class KillSwitchTest {
     }
 
     @Test
+    fun aStoppedSchedulerIgnoresLateWork() {
+        val scheduler = UploadScheduler(Executors.newSingleThreadScheduledExecutor(), 1_000)
+        scheduler.flushTask = { 5_000L }
+        scheduler.shutdown()
+
+        scheduler.execute { error("must not run") }
+        scheduler.requestFlush()
+        scheduler.startPeriodic()
+
+        assertFalse(KillSwitch.isTripped)
+    }
+
+    @Test
     fun publicCallsNeverThrowAfterTheSwitchTrips() {
         KillSwitch.trip(RuntimeException("internal"))
         Path.track("Event", mapOf("k" to "v"))

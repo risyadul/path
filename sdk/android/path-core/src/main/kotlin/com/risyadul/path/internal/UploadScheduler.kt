@@ -2,6 +2,7 @@ package com.risyadul.path.internal
 
 import android.net.TrafficStats
 import android.os.Process
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.ScheduledThreadPoolExecutor
@@ -58,12 +59,14 @@ internal class UploadScheduler(
     override fun startPeriodic() {
         if (periodic.get() != null) return
         val future =
-            executor.scheduleWithFixedDelay(
-                { KillSwitch.guard { requestFlush() } },
-                flushIntervalMillis,
-                flushIntervalMillis,
-                TimeUnit.MILLISECONDS,
-            )
+            whileRunning {
+                executor.scheduleWithFixedDelay(
+                    { KillSwitch.guard { requestFlush() } },
+                    flushIntervalMillis,
+                    flushIntervalMillis,
+                    TimeUnit.MILLISECONDS,
+                )
+            } ?: return
         if (!periodic.compareAndSet(null, future)) future.cancel(false)
     }
 
@@ -76,13 +79,24 @@ internal class UploadScheduler(
     }
 
     override fun execute(task: () -> Unit) {
-        executor.execute { KillSwitch.guard { Storage.dropWhenFull(task) } }
+        whileRunning { executor.execute { KillSwitch.guard { Storage.dropWhenFull(task) } } }
     }
 
     private fun scheduleRetry(delayMillis: Long) {
-        val future = executor.schedule({ KillSwitch.guard { requestFlush() } }, delayMillis, TimeUnit.MILLISECONDS)
+        val future =
+            whileRunning {
+                executor.schedule({ KillSwitch.guard { requestFlush() } }, delayMillis, TimeUnit.MILLISECONDS)
+            } ?: return
         retry.getAndSet(future)?.cancel(false)
     }
+
+    /** After [shutdown] late work is dropped; it is not an SDK failure. */
+    private inline fun <T> whileRunning(submit: () -> T): T? =
+        try {
+            submit()
+        } catch (_: RejectedExecutionException) {
+            null
+        }
 
     fun shutdown() {
         executor.shutdownNow()
