@@ -30,6 +30,8 @@ package final class Engine: @unchecked Sendable {
   var log = PathLog(isEnabled: false)
   var isTripped = false
   var isRemotelyDisabled = false
+  /// Set after the collector rejects the write key or endpoint; lasts for the process.
+  var isUploadPaused = false
   var remoteConfig = RemoteConfig()
   var isActive = true
   var flushTimer: DispatchSourceTimer?
@@ -79,7 +81,9 @@ package final class Engine: @unchecked Sendable {
 
   var isCapturing: Bool { state.isOptedIn && !isRemotelyDisabled }
 
-  var canUpload: Bool { configuration != nil && store != nil && isCapturing && !isTripped }
+  var canUpload: Bool {
+    configuration != nil && store != nil && isCapturing && !isTripped && !isUploadPaused
+  }
 
   // MARK: Commands
 

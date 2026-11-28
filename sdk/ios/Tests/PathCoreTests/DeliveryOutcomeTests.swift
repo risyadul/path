@@ -48,11 +48,17 @@ struct DeliveryOutcomeTests {
     #expect(classify(302) == .retryLater(retryAfter: nil))
   }
 
-  @Test func splitsOn413AndDropsOtherClientErrors() {
+  @Test func splitsOn413AndDropsPayloadErrors() {
     #expect(classify(413) == .tooLarge)
-    #expect(classify(400) == .rejected(status: 400))
-    #expect(classify(401) == .rejected(status: 401))
-    #expect(classify(422) == .rejected(status: 422))
+    for status in [400, 410, 411, 415, 422, 451] {
+      #expect(classify(status) == .rejected(status: status))
+    }
+  }
+
+  @Test func treatsAuthAndRoutingErrorsAsMisconfiguration() {
+    for status in [401, 403, 404, 407] {
+      #expect(classify(status) == .misconfigured(status: status))
+    }
   }
 
   @Test func readsTheSpecResponseFixtures() throws {

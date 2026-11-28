@@ -19,7 +19,10 @@ package enum DeliveryOutcome: Equatable, Sendable {
   case networkError
   /// HTTP 413. Split the batch.
   case tooLarge
-  /// Any other 4xx. Drop the batch.
+  /// 401, 403, 404 or 407: a write key, endpoint or proxy problem that every batch would hit.
+  /// Stop uploading for the rest of the process and keep the rows.
+  case misconfigured(status: Int)
+  /// Any other 4xx: the payload itself was refused. Drop the batch.
   case rejected(status: Int)
 
   package static func classify(
@@ -39,6 +42,8 @@ package enum DeliveryOutcome: Equatable, Sendable {
       return .tooLarge
     case 408, 429, 500..<600:
       return .retryLater(retryAfter: Backoff.retryAfter(retryAfterHeader, now: now))
+    case 401, 403, 404, 407:
+      return .misconfigured(status: status)
     case 400..<500:
       return .rejected(status: status)
     default:

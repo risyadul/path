@@ -126,6 +126,33 @@ struct EngineUploadTests {
     #expect(harness.pendingCount() == 0)
   }
 
+  @Test func pausesUploadsButKeepsTheQueueOnConfigurationErrors() async throws {
+    let harness = EngineHarness()
+    harness.setUp()
+    harness.engine.submit(.track("A", properties: [:]))
+    harness.enqueue(.json(401, #"{"code":"unauthorized","message":"bad key"}"#), .accepted(2))
+
+    #expect(await harness.engine.flushAndWait() == false)
+    #expect(harness.pendingCount() == 1)
+    // Capture continues, but nothing more is sent for the rest of the process.
+    harness.engine.submit(.track("B", properties: [:]))
+    harness.engine.submit(.flush)
+    #expect(await harness.engine.flushAndWait() == false)
+    #expect(harness.pendingCount() == 2)
+    #expect(harness.batchRequests.count == 1)
+    #expect(harness.engine.inspect { $0.flushTimer == nil && $0.retryTimer == nil })
+
+    // The next launch tries again, resuming the unanswered batch under its batch ID.
+    let relaunch = EngineHarness(directory: harness.directory, host: harness.host)
+    relaunch.enqueue(.accepted(1), .accepted(1))
+    relaunch.setUp(optIn: false)
+    #expect(await relaunch.engine.flushAndWait())
+    let ids =
+      try harness.batches().map { $0["batch_id"] as? String }
+      + relaunch.batches().map { $0["batch_id"] as? String }
+    #expect(ids.count == 3 && ids[0] == ids[1] && ids[1] != ids[2])
+  }
+
   @Test func backsOffOn429HonouringRetryAfter() async throws {
     let harness = EngineHarness()
     harness.setUp()

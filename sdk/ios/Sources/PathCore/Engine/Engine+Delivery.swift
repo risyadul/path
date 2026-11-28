@@ -123,6 +123,12 @@ extension Engine {
         log.debug("Batch too large; retrying with at most \(batchLimit) events")
       }
       sendNextBatch()
+    case .misconfigured(let status):
+      // Queued rows keep their batch ID; the next launch retries and the age cap expires them.
+      log.fault("Uploads paused for this process after HTTP \(status); check the write key")
+      isUploadPaused = true
+      updateFlushTimer()
+      completeFlush(success: false)
     case .rejected(let status):
       log.debug("Dropped \(batch.rowIDs.count) events rejected with HTTP \(status)")
       try store.delete(rowIDs: batch.rowIDs)
