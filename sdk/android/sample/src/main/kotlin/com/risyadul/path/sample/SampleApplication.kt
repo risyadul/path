@@ -3,6 +3,7 @@ package com.risyadul.path.sample
 import android.app.Application
 import com.risyadul.path.Path
 import com.risyadul.path.PathConfig
+import com.risyadul.path.autocapture.PathAutocapture
 
 class SampleApplication : Application() {
     override fun onCreate() {
@@ -15,5 +16,6 @@ class SampleApplication : Application() {
                 debugLogging = BuildConfig.DEBUG,
             ),
         )
+        PathAutocapture.install(this)
     }
 }
