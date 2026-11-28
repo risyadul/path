@@ -6,5 +6,16 @@
     <string name="sample_screen">Screen</string>
     <string name="sample_flush">Flush</string>
     <string name="sample_opt_out">Opt out</string>
+    <string name="sample_replay_demo">Replay demo</string>
+    <string name="replay_title">Session replay demo</string>
+    <string name="replay_opt_in">Replay opt in</string>
+    <string name="replay_opt_out">Replay opt out</string>
+    <string name="replay_public_label">This label is unmasked with pathUnmask()</string>
+    <string name="replay_balance">Balance: Rp 1.250.000</string>
+    <string name="replay_email_hint">Email</string>
+    <string name="replay_password_hint">Password (always masked)</string>
+    <string name="replay_row">Shipment %1$d · Jakarta → Bandung</string>
+    <string name="replay_webview_html"><![CDATA[<html><body style="font-family:sans-serif"><h3>WebView content</h3><p>Masked as a whole by default.</p></body></html>]]></string>
     <item name="sample_list" type="id" />
+    <item name="replay_list" type="id" />
 </resources>

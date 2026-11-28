@@ -1,5 +1,6 @@
 package com.risyadul.path.sample
 
+import android.app.Activity
 import android.app.Application
 import android.view.View
 
@@ -15,6 +16,8 @@ object SampleAnalytics {
         view: View,
         elementId: String,
     ) = Unit
+
+    fun openReplayDemo(activity: Activity) = Unit
 
     fun optIn() = Unit
 

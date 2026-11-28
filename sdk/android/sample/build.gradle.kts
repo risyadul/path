@@ -65,5 +65,6 @@ dependencies {
     "withPathImplementation"(project(":path-autocapture"))
     "withPathImplementation"(project(":path-replay"))
     "withPathImplementation"(project(":path-compose"))
+    "withPathImplementation"(libs.androidx.recyclerview)
     "benchmarkImplementation"(libs.androidx.profileinstaller)
 }

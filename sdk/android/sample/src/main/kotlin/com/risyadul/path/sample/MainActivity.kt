@@ -26,6 +26,9 @@ class MainActivity : Activity() {
                 }
                 addButton(R.string.sample_flush, "sample.flush") { SampleAnalytics.flush() }
                 addButton(R.string.sample_opt_out, "sample.opt_out") { SampleAnalytics.optOut() }
+                addButton(R.string.sample_replay_demo, "sample.replay_demo") {
+                    SampleAnalytics.openReplayDemo(this@MainActivity)
+                }
             }
         val rows = List(ROW_COUNT) { getString(R.string.sample_row, it + 1) }
         val list =

@@ -1,11 +1,14 @@
 package com.risyadul.path.sample
 
+import android.app.Activity
 import android.app.Application
+import android.content.Intent
 import android.view.View
 import com.risyadul.path.Path
 import com.risyadul.path.PathConfig
 import com.risyadul.path.autocapture.PathAutocapture
 import com.risyadul.path.autocapture.pathId
+import com.risyadul.path.replay.PathReplay
 
 /** The `withPath` flavor: every sample action goes to the Path SDK, and taps and screens are autocaptured. */
 object SampleAnalytics {
@@ -19,6 +22,12 @@ object SampleAnalytics {
             ),
         )
         PathAutocapture.install(application)
+        PathReplay.install(application)
+    }
+
+    /** Opens the replay demo screen (images, a list, inputs and a WebView). */
+    fun openReplayDemo(activity: Activity) {
+        activity.startActivity(Intent(activity, ReplayDemoActivity::class.java))
     }
 
     /** Gives a view a stable element id for autocapture and heatmaps. */
