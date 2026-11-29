@@ -1,0 +1,30 @@
+# Integration-test overlay: points the parity job at a fake Mixpanel.
+# Used by parity_test.go together with deploy/docker-compose.yml.
+services:
+  fake-mixpanel:
+    profiles: [parity]
+    build:
+      # Relative paths resolve against deploy/, the first compose file.
+      context: ..
+      dockerfile: server/integration/fakemixpanel/Dockerfile
+    read_only: true
+    mem_limit: 64m
+    environment:
+      FAKE_MIXPANEL_USER: parity-integration-user
+      FAKE_MIXPANEL_SECRET: parity-integration-secret
+      FAKE_MIXPANEL_PROJECT_ID: "424242"
+  parity:
+    restart: "no"
+    environment:
+      PATH_MIXPANEL_API_URL: http://fake-mixpanel:8080/api/query
+      PATH_MIXPANEL_ALLOW_INSECURE_URL: "1"
+      PATH_MIXPANEL_PROJECT_ID: "424242"
+      PATH_MIXPANEL_SERVICE_ACCOUNT_USER: parity-integration-user
+      PATH_MIXPANEL_SERVICE_ACCOUNT_SECRET: parity-integration-secret
+      PATH_MIXPANEL_TIMEZONE: Asia/Jakarta
+      PATH_PARITY_LOOKBACK_DAYS: "14"
+      PATH_PARITY_SETTLE_HOURS: "0"
+      PATH_PARITY_APP_ID: com.example.consumer.dev
+    depends_on:
+      fake-mixpanel:
+        condition: service_started
