@@ -35,11 +35,19 @@ public class MainThreadBudget internal constructor(
     @PublishedApi
     internal val mainThread: Thread = mainThreadProvider()
 
-    private val maxWindowNanos: Long
+    private var maxWindowNanos: Long = windowNanosOf(maxWindowPercent)
 
-    init {
+    /**
+     * Changes the rolling one-second allowance. For internal test builds only (path-replay's
+     * `PathReplayOptions`); the SDK default stays in every build that reaches users. Main thread.
+     */
+    public fun setMaxWindowPercent(maxWindowPercent: Double) {
+        maxWindowNanos = windowNanosOf(maxWindowPercent)
+    }
+
+    private fun windowNanosOf(maxWindowPercent: Double): Long {
         val percent = if (maxWindowPercent.isNaN()) 0.0 else maxWindowPercent.coerceIn(0.0, FULL_PERCENT)
-        maxWindowNanos = (percent * (WINDOW_NANOS / FULL_PERCENT)).toLong()
+        return (percent * (WINDOW_NANOS / FULL_PERCENT)).toLong()
     }
 
     private val buckets = RollingBuckets()

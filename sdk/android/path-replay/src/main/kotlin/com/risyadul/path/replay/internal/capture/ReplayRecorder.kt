@@ -34,7 +34,7 @@ import kotlin.math.roundToInt
  * removed after replay opt-out and, on their next call, once the kill switch has tripped. When the
  * replay thread arms a capture it adds one [MessageQueue.IdleHandler]; on idle it checks the last
  * frame and the shared main-thread budget, walks the tree once for mask rectangles
- * (≤ [MAX_CAPTURE_NANOS], aborting and skipping past it) and requests a PixelCopy through
+ * (≤ [maxCaptureNanos], 4 ms by default, aborting and skipping past it) and requests a PixelCopy through
  * [copier], delivered on the replay thread. FLAG_SECURE windows are never copied. Windows whose
  * surface is about to go (Activity paused, decor detached) are marked in [surfaceGuard] first.
  * Touches come from autocapture's Window.Callback hook, MOVE coalesced to 10 Hz; touches on
@@ -54,6 +54,7 @@ internal class ReplayRecorder(
     private val mainHandler: Handler = Handler(Looper.getMainLooper()),
     private val wallClock: () -> Long = System::currentTimeMillis,
     private val nanoTime: () -> Long = System::nanoTime,
+    private val maxCaptureNanos: Long = MAX_CAPTURE_NANOS,
 ) : Application.ActivityLifecycleCallbacks,
     PathWindowObserver,
     RecorderHooks {
@@ -352,19 +353,17 @@ internal class ReplayRecorder(
         val snapshot = gate.beginWalk()
         val atMs = wallClock()
         val start = nanoTime()
-        frameMonitor?.markCapture(start)
         var isComplete = false
         var isRequested = false
         val report =
-            budget.measure(MAX_CAPTURE_NANOS) {
-                isComplete = collector.collect(decor, controller.rules, start + MAX_CAPTURE_NANOS, rects, pathIdTagKey)
-                if (isComplete && nanoTime() - start < MAX_CAPTURE_NANOS) {
+            budget.measure(maxCaptureNanos) {
+                isComplete = collector.collect(decor, controller.rules, start + maxCaptureNanos, rects, pathIdTagKey)
+                if (isComplete && nanoTime() - start < maxCaptureNanos) {
                     isRequested = requestCopy(window, decor, density, viewport, snapshot, atMs)
                 }
             }
         val end = nanoTime()
         controller.stats.recordMainThreadNanos(if (report.isMeasured) report.elapsedNanos else end - start)
-        frameMonitor?.extendCapture(end)
         if (!isComplete || report.isCallBudgetExceeded) {
             controller.stats.capturesOverBudget.incrementAndGet()
             controller.protection.onCaptureOverBudget()
@@ -394,8 +393,6 @@ internal class ReplayRecorder(
                 source,
                 bitmap,
                 isWanted = { gate.isFresh(snapshot) },
-                // Below API 34 the readback ends here, on the RenderThread's time: jank until then counts.
-                onRequested = { frameMonitor?.extendCapture(nanoTime()) },
             ) { isSuccess ->
                 KillSwitch.guard {
                     val finishedAt = SystemClock.uptimeMillis()

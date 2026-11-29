@@ -266,7 +266,7 @@ class ReplayControllerTest {
     @Test
     fun `a new app build gets a fresh budget verdict`() {
         val first = active()
-        repeat(3) { first.protection.onCaptureJank() }
+        repeat(3) { first.protection.onCaptureOverBudget() }
         idle()
         assertFalse(first.isActive)
 
@@ -315,11 +315,9 @@ class ReplayControllerTest {
             source: Rect,
             bitmap: Bitmap,
             isWanted: () -> Boolean,
-            onRequested: () -> Unit,
             onDone: (isSuccess: Boolean) -> Unit,
         ): Boolean {
             if (!isWanted()) return false
-            onRequested()
             calls++
             last = bitmap
             bitmap.eraseColor(fill)

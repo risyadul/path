@@ -9,6 +9,7 @@ import androidx.annotation.MainThread
 import androidx.annotation.RestrictTo
 import com.risyadul.path.autocapture.PathWindows
 import com.risyadul.path.internal.KillSwitch
+import com.risyadul.path.internal.MainThreadBudget
 import com.risyadul.path.internal.capture.ReplayBridge
 import com.risyadul.path.replay.internal.CoreReplayHost
 import com.risyadul.path.replay.internal.ReplayController
@@ -40,9 +41,10 @@ import com.risyadul.path.autocapture.R as AutocaptureR
  * Main-thread cost: draw listeners only bump a counter; a capture runs only when the window
  * changed and the main thread is idle, at most `max_fps` times a second, skips when the last frame
  * was slow or the SDK's 2% main-thread budget is spent, walks the view tree once within 4 ms
- * (aborting and skipping past it) and leaves pixel copy, masking, encoding, storage and upload to
- * background threads. Replay turns itself off if it costs more than that, and stays off for this
- * app version for 7 days so later sessions do not pay for the same verdict again.
+ * (aborting and skipping past it; [PathReplayOptions] raises this for test builds) and leaves pixel
+ * copy, masking, encoding, storage and upload to background threads. Replay turns itself off if
+ * its own work costs more than that three times within a minute, and stays off for this app
+ * version for 7 days so later sessions do not pay for the same verdict again.
  *
  * Text, inputs, images, WebViews, video surfaces and Compose roots are masked on the device by
  * default. Use `View.pathUnmask()` to show safe content and `View.pathMask()` to hide more.
@@ -57,15 +59,25 @@ public object PathReplay {
     @Volatile
     private var isUnsupportedApi = false
 
-    /** Starts replay once per process; later calls are ignored. Main thread, a few allocations. */
+    /**
+     * Starts replay once per process; later calls are ignored. Main thread, a few allocations.
+     * [options] are for internal test builds only; leave the default in builds that reach users.
+     */
     @JvmStatic
+    @JvmOverloads
     @MainThread
-    public fun install(application: Application) {
+    public fun install(
+        application: Application,
+        options: PathReplayOptions = PathReplayOptions(),
+    ) {
         KillSwitch.guard {
             if (controller != null) return
             if (Build.VERSION.SDK_INT < MIN_API) {
                 isUnsupportedApi = true
                 return
+            }
+            if (options.mainThreadBudgetPercent != PathReplayOptions.DEFAULT_MAIN_THREAD_BUDGET_PERCENT) {
+                MainThreadBudget.shared.setMaxWindowPercent(options.mainThreadBudgetPercent.toDouble())
             }
             val thread = HandlerThread(THREAD_NAME, Process.THREAD_PRIORITY_BACKGROUND).apply { start() }
             val handler = Handler(thread.looper)
@@ -88,7 +100,7 @@ public object PathReplay {
                     uploads = ReplayController.uploadRunner(uploads),
                     transport = UrlConnectionReplayTransport(),
                 )
-            val monitor = FrameMonitor(handler, created.protection::onCaptureJank)
+            val monitor = FrameMonitor(handler)
             val surfaceGuard = SurfaceGuard()
             val recorder =
                 ReplayRecorder(
@@ -98,6 +110,7 @@ public object PathReplay {
                     surfaceGuard = surfaceGuard,
                     frameMonitor = monitor,
                     pathIdTagKey = AutocaptureR.id.path_element_id,
+                    maxCaptureNanos = options.maxCaptureMillis * NANOS_PER_MILLI,
                 )
             created.hooks = recorder
             controller = created
@@ -144,4 +157,5 @@ public object PathReplay {
     private const val THREAD_NAME = "path-replay"
     private const val UPLOAD_THREAD_NAME = "path-replay-upload"
     private const val DIRECTORY = "path-replay"
+    private const val NANOS_PER_MILLI = 1_000_000L
 }

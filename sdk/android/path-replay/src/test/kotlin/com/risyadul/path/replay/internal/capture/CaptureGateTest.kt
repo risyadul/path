@@ -97,18 +97,35 @@ class CaptureGateTest {
     }
 
     @Test
-    fun `self protection disables after three strikes of one kind`() {
+    fun `self protection disables after three strikes of one kind within a minute`() {
         val reasons = mutableListOf<String>()
-        val protection = SelfProtection { reasons.add(it) }
+        var now = 0L
+        val protection = SelfProtection({ reasons.add(it) }) { now }
         protection.onCaptureOverBudget()
-        protection.onCaptureJank()
         protection.onRollingBudgetExceeded()
+        protection.onCaptureOverBudget()
+        assertFalse(protection.isDisabled)
+        now += 59_000L
+        protection.onCaptureOverBudget()
+        assertTrue(protection.isDisabled)
+        protection.onRollingBudgetExceeded()
+        protection.onRollingBudgetExceeded()
+        assertEquals(listOf(SelfProtection.REASON_CAPTURE_BUDGET), reasons)
+    }
+
+    @Test
+    fun `strikes older than a minute are forgotten`() {
+        var now = 0L
+        val protection = SelfProtection({}) { now }
+        protection.onCaptureOverBudget()
+        protection.onCaptureOverBudget()
+        now += SelfProtection.STRIKE_WINDOW_MILLIS
+        protection.onCaptureOverBudget()
+        assertFalse(protection.isDisabled)
+        now += 1_000L
         protection.onCaptureOverBudget()
         assertFalse(protection.isDisabled)
         protection.onCaptureOverBudget()
         assertTrue(protection.isDisabled)
-        protection.onCaptureJank()
-        protection.onCaptureJank()
-        assertEquals(listOf(SelfProtection.REASON_CAPTURE_BUDGET), reasons)
     }
 }

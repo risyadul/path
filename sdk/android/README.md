@@ -172,14 +172,15 @@ view.pathUnmask()             // show safe content; pathMask() hides more
   kill switch the draw, layout and scroll listeners are removed.
 - **Capture.** Per root window an `OnDrawListener` only bumps a counter. At most `max_fps` times a
   second (default 1) the replay thread arms one `MessageQueue.IdleHandler`; on idle it skips when
-  the last frame was slow (FrameMetrics, delivered off the main thread) or the shared 2% budget is
-  spent, walks the tree once for mask rectangles (≤ 4 ms, aborted and skipped past that) and calls
-  `PixelCopy` into a pooled bitmap scaled to ≤ 360 px wide. A window with changes not drawn yet
-  is not walked. From API 34 the main thread makes the request, which returns at once; on API
-  28–33 `PixelCopy` reads pixels back on the calling thread, so the request is posted to the
-  replay thread, for the walked window size, and the main thread does not wait for it. There the
-  readback still runs on the app's RenderThread and can delay the next frame, so on API 28–33 jank
-  until the readback ends counts against replay (self-protection below). The request is made under a lock
+  the last frame was slow (FrameMetrics, delivered off the main thread: past its own deadline on
+  API 31+, so pipelined frames on 90/120 Hz displays still count as on time; over 1.5 refresh
+  intervals before that) or the shared 2% budget is spent, walks the tree once for mask
+  rectangles (≤ 4 ms, aborted and skipped past that) and calls `PixelCopy` into a pooled bitmap
+  scaled to ≤ 360 px wide. A window with changes not drawn yet is not walked. From API 34 the main
+  thread makes the request, which returns at once; on API 28–33 `PixelCopy` reads pixels back on
+  the calling thread, so the request is posted to the replay thread, for the walked window size,
+  and the main thread does not wait for it. There the readback still runs on the app's
+  RenderThread and can delay the next frame. The request is made under a lock
   and only for a window that is attached, visible, and not closing: an Activity's pause closes its
   window and its dialogs, a decor's detach closes its window, and a hidden dialog (`hide()`) is
   invisible before its surface is released. The main thread waits on that lock only when a window
@@ -205,9 +206,16 @@ view.pathUnmask()             // show safe content; pathMask() hides more
   Consent is checked again right before each upload. Responses follow path-core's rules:
   401/403/404/407 pause, other 4xx drop, 408/429/5xx retry with jitter. A disk error turns replay
   off for the session only; it never trips the SDK kill switch.
-- **Self-protection.** Three captures over 4 ms, three rolling-budget overruns or three janky frames
-  overlapping a capture turn replay off for the process; the verdict is stored per app build for
-  7 days, so later sessions and launches start with replay off.
+- **Self-protection.** Three captures over 4 ms, or three rolling-budget overruns after a capture,
+  within one minute turn replay off for the process; older strikes are forgotten. The verdict is
+  stored per app build for 7 days, so later sessions and launches start with replay off. The app's
+  own slow frames are not strikes: replay only skips capturing right after them.
+- **Test builds on slow devices.** `PathReplayOptions(maxCaptureMillis = 16,
+  mainThreadBudgetPercent = 10)` passed to `PathReplay.install` raises the per-capture walk deadline
+  and its self-protection threshold (4–16 ms) and the SDK-wide rolling main-thread allowance that
+  replay and autocapture share (2–10% of each second). Both are clamped. Use them only in internal
+  builds, for example to try replay on an emulator or a low-end phone; performance numbers from
+  such a build are not comparable.
 
 ## Build and test
 

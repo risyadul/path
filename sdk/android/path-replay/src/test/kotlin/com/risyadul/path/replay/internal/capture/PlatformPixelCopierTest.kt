@@ -51,32 +51,12 @@ class PlatformPixelCopierTest {
         val copier = PlatformPixelCopier(handler, guard, isRequestAsync = false, request = request::invoke)
 
         val result = Result()
-        assertTrue(copier.copy(window, source, bitmap, { true }, {}, result::finish))
+        assertTrue(copier.copy(window, source, bitmap, { true }, result::finish))
 
         assertTrue(result.await())
         assertEquals(true, result.isSuccess)
         assertSame(thread.looper, request.looper)
         assertEquals(source, request.source)
-    }
-
-    @Test
-    fun `before API 34 the readback end is reported on the replay thread before the result`() {
-        val request = FakeRequest()
-        val copier = PlatformPixelCopier(handler, guard, isRequestAsync = false, request = request::invoke)
-        var requestedOn: Looper? = null
-        var isRequestedBeforeDone = false
-
-        val result = Result()
-        assertTrue(
-            copier.copy(window, source, bitmap, { true }, { requestedOn = Looper.myLooper() }) { isSuccess ->
-                isRequestedBeforeDone = requestedOn != null
-                result.finish(isSuccess)
-            },
-        )
-
-        assertTrue(result.await())
-        assertSame(thread.looper, requestedOn)
-        assertTrue(isRequestedBeforeDone)
     }
 
     @Test
@@ -86,7 +66,7 @@ class PlatformPixelCopierTest {
         window.decorView.visibility = View.GONE
 
         val result = Result()
-        assertTrue(copier.copy(window, source, bitmap, { true }, {}, result::finish))
+        assertTrue(copier.copy(window, source, bitmap, { true }, result::finish))
 
         assertTrue(result.await())
         assertEquals(false, result.isSuccess)
@@ -101,7 +81,7 @@ class PlatformPixelCopierTest {
             }
 
         val result = Result()
-        assertTrue(copier.copy(window, source, bitmap, { true }, {}, result::finish))
+        assertTrue(copier.copy(window, source, bitmap, { true }, result::finish))
 
         assertTrue(result.await())
         assertEquals(false, result.isSuccess)
@@ -115,7 +95,7 @@ class PlatformPixelCopierTest {
         guard.markClosing(window)
 
         val result = Result()
-        assertTrue(copier.copy(window, source, bitmap, { true }, {}, result::finish))
+        assertTrue(copier.copy(window, source, bitmap, { true }, result::finish))
 
         assertTrue(result.await())
         assertEquals(false, result.isSuccess)
@@ -130,7 +110,7 @@ class PlatformPixelCopierTest {
         guard.markOpen(window)
 
         val result = Result()
-        assertTrue(copier.copy(window, source, bitmap, { true }, {}, result::finish))
+        assertTrue(copier.copy(window, source, bitmap, { true }, result::finish))
 
         assertTrue(result.await())
         assertEquals(true, result.isSuccess)
@@ -147,7 +127,7 @@ class PlatformPixelCopierTest {
             copier.copy(window, source, bitmap, {
                 askedOn = Looper.myLooper()
                 false
-            }, {}, result::finish),
+            }, result::finish),
         )
 
         assertTrue(result.await())
@@ -163,7 +143,7 @@ class PlatformPixelCopierTest {
         thread.quit()
         thread.join(TimeUnit.SECONDS.toMillis(2))
 
-        assertFalse(copier.copy(window, source, bitmap, { true }, {}) { _ -> })
+        assertFalse(copier.copy(window, source, bitmap, { true }) { _ -> })
         assertNull(request.looper)
     }
 
@@ -177,7 +157,7 @@ class PlatformPixelCopierTest {
             }
         var isDone = false
 
-        assertFalse(copier.copy(window, source, bitmap, { true }, {}) { isDone = true })
+        assertFalse(copier.copy(window, source, bitmap, { true }) { isDone = true })
 
         assertSame(Looper.getMainLooper(), requestLooper)
         assertFalse(isDone)
@@ -190,7 +170,7 @@ class PlatformPixelCopierTest {
         val copier = PlatformPixelCopier(handler, guard, request = request::invoke)
 
         val result = Result()
-        assertTrue(copier.copy(window, source, bitmap, { true }, {}, result::finish))
+        assertTrue(copier.copy(window, source, bitmap, { true }, result::finish))
 
         assertTrue(result.await())
         assertSame(thread.looper, request.looper)
@@ -203,7 +183,7 @@ class PlatformPixelCopierTest {
         val copier = PlatformPixelCopier(handler, guard, request = request::invoke)
 
         val result = Result()
-        assertTrue(copier.copy(window, source, bitmap, { true }, {}, result::finish))
+        assertTrue(copier.copy(window, source, bitmap, { true }, result::finish))
 
         assertTrue(result.await())
         assertSame(Looper.getMainLooper(), request.looper)

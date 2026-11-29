@@ -21,17 +21,13 @@ internal fun interface PixelCopier {
     /**
      * Copies [source] (window coordinates, the size the mask walk saw) of [window] into [bitmap].
      * [isWanted] is asked right before the platform request; false skips it and reports a failed
-     * copy. [onRequested] runs on the requesting thread as soon as the platform request returns:
-     * below API 34 that is when the readback has finished. Returns false when the request could
-     * not be made; [onDone] then never runs.
+     * copy. Returns false when the request could not be made; [onDone] then never runs.
      */
-    @Suppress("LongParameterList") // One request, its two hooks and its result callback.
     fun copy(
         window: Window,
         source: Rect,
         bitmap: Bitmap,
         isWanted: () -> Boolean,
-        onRequested: () -> Unit,
         onDone: (isSuccess: Boolean) -> Unit,
     ): Boolean
 }
@@ -104,15 +100,12 @@ internal class PlatformPixelCopier(
         source: Rect,
         bitmap: Bitmap,
         isWanted: () -> Boolean,
-        onRequested: () -> Unit,
         onDone: (isSuccess: Boolean) -> Unit,
     ): Boolean {
         val listener = PixelCopy.OnPixelCopyFinishedListener { result -> onDone(result == PixelCopy.SUCCESS) }
         if (isRequestAsync) {
             // API 34+ copies the whole window (unchanged behaviour); the request returns at once.
-            val isRequested = isWanted() && tryRequest(window, null, bitmap, listener)
-            if (isRequested) onRequested()
-            return isRequested
+            return isWanted() && tryRequest(window, null, bitmap, listener)
         }
         return handler.post {
             KillSwitch.guard {
@@ -121,9 +114,7 @@ internal class PlatformPixelCopier(
                         guard.whileOpen(window) {
                             // Main may be waiting on the lock: do not hold it at background priority.
                             // A copy of source: PixelCopy offsets the rect by the surface insets in place.
-                            withDisplayPriority {
-                                tryRequest(window, Rect(source), bitmap, listener).also { if (it) onRequested() }
-                            }
+                            withDisplayPriority { tryRequest(window, Rect(source), bitmap, listener) }
                         }
                 if (!isRequested) onDone(false)
             }

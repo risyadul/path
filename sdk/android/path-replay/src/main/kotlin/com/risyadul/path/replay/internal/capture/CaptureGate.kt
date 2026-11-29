@@ -1,7 +1,7 @@
 package com.risyadul.path.replay.internal.capture
 
+import android.os.SystemClock
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Decides when a frame is captured. The main thread only bumps counters ([onDraw],
@@ -107,17 +107,20 @@ internal class CaptureGate {
 }
 
 /**
- * Turns replay off for the rest of the process when it costs too much: [STRIKES] captures over
- * the per-capture budget, [STRIKES] times the shared rolling budget was exceeded after a capture,
- * or [STRIKES] janky frames overlapping a capture. The controller also persists the verdict for
- * the app build, so later sessions and processes never pay the strikes again. Thread-safe.
+ * Turns replay off for the rest of the process when its own main-thread work costs too much:
+ * [STRIKES] captures over the per-capture budget, or [STRIKES] times the shared rolling budget was
+ * exceeded after a capture, within [STRIKE_WINDOW_MILLIS] of each other. Strikes older than the
+ * window are forgotten, so a long session in an app that is only sometimes slow keeps replay. The
+ * app's own janky frames are not strikes: replay just skips capturing after them. The controller
+ * also persists the verdict for the app build, so later sessions and processes never pay the
+ * strikes again. Thread-safe.
  */
 internal class SelfProtection(
     private val onDisabled: (reason: String) -> Unit,
+    private val clockMillis: () -> Long = SystemClock::elapsedRealtime,
 ) {
-    private val overBudget = AtomicInteger()
-    private val rolling = AtomicInteger()
-    private val jank = AtomicInteger()
+    private val overBudget = Strikes()
+    private val rolling = Strikes()
     private val disabled = AtomicBoolean()
 
     val isDisabled: Boolean get() = disabled.get()
@@ -126,19 +129,32 @@ internal class SelfProtection(
 
     fun onRollingBudgetExceeded() = strike(rolling, REASON_ROLLING_BUDGET)
 
-    fun onCaptureJank() = strike(jank, REASON_JANK)
-
     private fun strike(
-        counter: AtomicInteger,
+        strikes: Strikes,
         reason: String,
     ) {
-        if (counter.incrementAndGet() >= STRIKES && disabled.compareAndSet(false, true)) onDisabled(reason)
+        if (strikes.add(clockMillis()) && disabled.compareAndSet(false, true)) onDisabled(reason)
+    }
+
+    /** The times of the latest strikes of one kind. */
+    private class Strikes {
+        private val times = LongArray(STRIKES) { Long.MIN_VALUE }
+        private var next = 0
+
+        /** Records a strike; true when [STRIKES] of them fall within [STRIKE_WINDOW_MILLIS]. */
+        @Synchronized
+        fun add(nowMillis: Long): Boolean {
+            times[next] = nowMillis
+            next = (next + 1) % STRIKES
+            val oldest = times[next]
+            return oldest != Long.MIN_VALUE && nowMillis - oldest < STRIKE_WINDOW_MILLIS
+        }
     }
 
     companion object {
         const val STRIKES = 3
+        const val STRIKE_WINDOW_MILLIS = 60_000L
         const val REASON_CAPTURE_BUDGET = "capture_budget"
         const val REASON_ROLLING_BUDGET = "rolling_budget"
-        const val REASON_JANK = "jank"
     }
 }

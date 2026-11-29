@@ -36,6 +36,18 @@ class MainThreadBudgetTest {
     }
 
     @Test
+    fun raisedWindowPercentAllowsMoreWorkBeforeTheRollingBudgetIsExceeded() {
+        val budget = budget()
+        budget.setMaxWindowPercent(10.0)
+
+        val withinTen = spend(budget, 90 * MS, limit = SECOND)
+        assertFalse(withinTen.isRollingBudgetExceeded)
+
+        val overTen = spend(budget, 20 * MS, limit = SECOND)
+        assertTrue(overTen.isRollingBudgetExceeded)
+    }
+
+    @Test
     fun manyTinyCallsAreChargedByDuration() {
         val budget = budget()
         repeat(3) {

@@ -149,7 +149,7 @@ class PixelCopyCaptureTest {
                 collector = MaskCollector(MaskTags(AutocaptureR.id.path_mask, R.id.path_unmask)),
                 copier = PlatformPixelCopier(handler, surfaceGuard),
                 surfaceGuard = surfaceGuard,
-                frameMonitor = FrameMonitor(handler, controller.protection::onCaptureJank),
+                frameMonitor = FrameMonitor(handler),
                 pathIdTagKey = AutocaptureR.id.path_element_id,
             )
         controller.hooks = recorder
@@ -222,7 +222,7 @@ class PixelCopyCaptureTest {
             val result = AtomicReference<Boolean>()
             val source = Rect(0, 0, bitmap.width, bitmap.height)
             assertTrue(
-                copier.copy(window, source, bitmap, { true }, {}) { isSuccess ->
+                copier.copy(window, source, bitmap, { true }) { isSuccess ->
                     result.set(isSuccess)
                     done.countDown()
                 },
@@ -355,7 +355,6 @@ class PixelCopyCaptureTest {
                     Rect(0, 0, 10, 10),
                     Bitmap.createBitmap(10, 10, Bitmap.Config.ARGB_8888),
                     { true },
-                    {},
                 ) {
                     result.set(it)
                     done.countDown()
@@ -383,7 +382,7 @@ class PixelCopyCaptureTest {
                 instrumentation.waitForIdleSync()
                 scenario.onActivity { activity ->
                     assertTrue(
-                        copier.copy(activity.window, Rect(0, 0, 100, 100), bitmap, { true }, {}) { isSuccess ->
+                        copier.copy(activity.window, Rect(0, 0, 100, 100), bitmap, { true }) { isSuccess ->
                             result.set(isSuccess)
                             done.countDown()
                         },
