@@ -31,7 +31,7 @@
     "masking_rules": {
       "type": "array",
       "maxItems": 200,
-      "description": "The collector omits or rewrites rules unsupported by the requested SDK. SDKs treat unknown actions or match keys as mask, discard unmask rules with anything unknown, and always mask secure and password inputs. Count each mask-all fallback in path.config.masking_rule_fallback.",
+      "description": "The collector serves the same rules to every SDK name and version; it does not filter or rewrite them per SDK. SDKs fail closed: they treat unknown actions or match keys as mask, discard unmask rules with anything unknown, and always mask secure and password inputs. Count each mask-all fallback in path.config.masking_rule_fallback.",
       "items": {
         "type": "object",
         "required": ["match", "action"],

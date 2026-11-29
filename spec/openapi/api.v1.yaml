@@ -744,12 +744,17 @@ paths:
       summary: Read the project's replay, masking and remote-config settings
       description: |
         Every member can read the settings. A project that was never saved
-        returns the defaults (replay off) with `updated_at` null.
+        returns the defaults (replay off) with `updated_at` null. The `ETag`
+        is the quoted `updated_at`, or `"none"` before the first save; send it
+        back in `If-Match` when saving.
       parameters:
         - $ref: '#/components/parameters/ProjectId'
       responses:
         '200':
           description: The project's settings.
+          headers:
+            ETag:
+              $ref: '#/components/headers/SettingsETag'
           content:
             application/json:
               schema:
@@ -769,9 +774,21 @@ paths:
         settings within about 30 seconds. Lowering the retention hides older
         replays at once; the API's retention job deletes their objects
         within an hour.
+
+        `If-Match` is required and must carry the `ETag` of the settings the
+        change was based on (from GET or the previous PUT). When someone else
+        saved in between, nothing is written and the response is HTTP 409
+        `settings_conflict`: reload the settings and apply the change again.
+        Any other `If-Match` value, including `*` and weak tags, conflicts.
       parameters:
         - $ref: '#/components/parameters/ProjectId'
         - $ref: '#/components/parameters/CsrfHeader'
+        - name: If-Match
+          in: header
+          required: true
+          description: The settings `ETag`, for example `"2026-11-29T08:15:02.123456Z"` or `"none"`.
+          schema:
+            type: string
       requestBody:
         required: true
         content:
@@ -781,6 +798,9 @@ paths:
       responses:
         '200':
           description: The saved settings.
+          headers:
+            ETag:
+              $ref: '#/components/headers/SettingsETag'
           content:
             application/json:
               schema:
@@ -797,8 +817,20 @@ paths:
                 $ref: '#/components/schemas/Error'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          description: The settings changed since the `If-Match` ETag was read (`settings_conflict`). Nothing was saved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '413':
           description: The body is larger than 64 KiB (`too_large`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '428':
+          description: The request has no `If-Match` header (`precondition_required`).
           content:
             application/json:
               schema:
@@ -997,25 +1029,29 @@ paths:
       summary: Shadow-mode parity against Mixpanel
       description: |
         Daily event counts written by the `parity` job (Mixpanel vs Path for the
-        same event names) and the M5 cutover gate. The window is the `days` most
-        recent days ending at the latest day the job has computed. Days are
-        calendar days in the Mixpanel project's timezone.
+        same event names) and the M5 cutover gate. The gate, and the window,
+        cover `max(14, days)` days (`required_days`) ending at the latest day
+        the job has computed, so a smaller `days` never shortens the gate.
+        Days are calendar days in the Mixpanel project's timezone.
 
         An event is within tolerance on a day when `|path − mixpanel| /
         mixpanel ≤ 0.02`, or when both counts are zero. A day with Mixpanel
         zero and Path above zero is out of tolerance. The top 50 events by
         Mixpanel volume over the window are evaluated. `status` is `pass` when
-        every top event is within tolerance on each of the last `days`
-        consecutive days, `fail` when at least one top event is out of
-        tolerance (or has no row) on a day the job computed inside the window,
-        and `insufficient_data` otherwise. `path_only` and `source_only` list
+        every top event is within tolerance on each of the last
+        `required_days` consecutive days, `fail` when at least one top event
+        is out of tolerance (or has no row) on a day the job computed inside
+        the window, and `insufficient_data` otherwise. When the newest row is
+        more than 36 hours old (`stale`), `pass` and `insufficient_data`
+        become `stale`: the job has stopped, so the gate is not met. `fail`
+        stays `fail`. `path_only` and `source_only` list
         names seen on only one side over the window (naming mismatches),
         largest first, at most 200 each.
       parameters:
         - $ref: '#/components/parameters/ProjectId'
         - name: days
           in: query
-          description: Required consecutive days for the gate and size of the window.
+          description: Requested window; the gate and window cover `max(14, days)` days.
           schema:
             type: integer
             minimum: 1
@@ -1103,6 +1139,11 @@ components:
       schema:
         type: string
         format: uuid
+  headers:
+    SettingsETag:
+      description: The quoted `updated_at` of the settings, or `"none"` before the first save.
+      schema:
+        type: string
   responses:
     InvalidRequest:
       description: Malformed body (`invalid_request`).
@@ -2639,7 +2680,7 @@ components:
             chunk_url: /api/v1/projects/22222222-2222-4222-8222-222222222222/replays/019bc460-d001-7000-8000-000000000001/chunks/4
     ParityStatus:
       type: string
-      enum: [pass, fail, insufficient_data]
+      enum: [pass, fail, insufficient_data, stale]
     ParityDay:
       type: object
       required: [day, source_count, path_count, diff_ratio, within]
@@ -2712,8 +2753,9 @@ components:
         status:
           $ref: '#/components/schemas/ParityStatus'
         required_days:
+          description: Gate length, `max(14, days)`.
           type: integer
-          minimum: 1
+          minimum: 14
         days_collected:
           description: Consecutive computed days ending at `window.to`, at most `required_days`.
           type: integer

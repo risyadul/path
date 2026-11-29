@@ -118,10 +118,13 @@ paths:
         The response carries the project's settings, which owners and admins
         edit in the dashboard; changes reach the collector within about 30
         seconds. Until settings load, and for a project without settings,
-        replay is off. The collector omits or rewrites masking rules that the
-        requested SDK name and version do not support while preserving masking
-        for sensitive elements. The project, app_version, sdk_name, and sdk_version form the
-        cache key. ETags and conditional requests are scoped to this key.
+        replay is off. The collector serves the same masking rules to every SDK
+        name and version; SDKs apply the tolerant-reader fallbacks below and
+        fail closed. A stored row that fails validation is served with safe
+        defaults for its invalid parts (replay off, then no masking rules,
+        then no blocked versions) and keeps its kill switch. The project,
+        app_version, sdk_name, and sdk_version form the cache key. ETags and
+        conditional requests are scoped to this key.
 
         SDKs ignore unknown response fields, including fields in `replay`, and
         use `low` for unknown replay quality values. Discard any `unmask` rule
@@ -217,11 +220,27 @@ paths:
         its kill switch is off and the session falls inside `sample_rate`
         using the rule in replay.proto. A chunk that ends more than one
         minute in the future is shifted so it ends at arrival time. A chunk
-        that starts more than seven days before arrival is rejected.
+        that starts more than seven days before arrival is rejected, and so is
+        one whose `session_id` timestamp is more than eight days old or more
+        than one day ahead of the server clock. Stored objects are keyed by
+        the session start in the `session_id` UUIDv7, so every chunk of a
+        session, and every resend, lands under the same date.
 
-        `(project, session_id, chunk_index)` identifies a chunk; resending it
-        replaces the stored object, so retries are idempotent. Uploads share
-        the batch endpoint's in-flight byte budget and per-client admission.
+        `(project, session_id, chunk_index)` identifies a chunk, and the first
+        stored copy wins: resending the same chunk (the same bytes before
+        gzip; the compression may differ) returns 200 without storing
+        anything, so retries are idempotent; other content under a stored
+        `chunk_index` gets 409 `chunk_conflict`. Every chunk of a session must
+        carry the `anonymous_id` of its lowest stored chunk (409
+        `session_conflict` otherwise). A session may store at most 200 MiB
+        (209,715,200 wire bytes) of chunks; later chunks get 413
+        `session_too_large`.
+
+        Uploads share the batch endpoint's in-flight byte budget and
+        per-client admission, and together hold at most a quarter of its
+        large-upload share. An upload first waits up to 500 ms for one of the
+        collector's object-storage write slots; without one it gets 503 before
+        its body is read.
       security:
         - WriteKey: []
       parameters:
@@ -274,6 +293,16 @@ paths:
             application/json:
               schema:
                 $ref: ../schema/v1/error-response.json
+        '409':
+          description: |
+            The `chunk_index` is already stored with different content
+            (`chunk_conflict`), or the session's lowest stored chunk has another
+            `anonymous_id` (`session_conflict`). The stored chunk is kept. Do
+            not resend this chunk.
+          content:
+            application/json:
+              schema:
+                $ref: ../schema/v1/error-response.json
         '411':
           description: The request has no Content-Length.
           content:
@@ -283,8 +312,10 @@ paths:
         '413':
           description: |
             The chunk exceeds 1 MiB uncompressed or its wire size limit
-            (`chunk_too_large`), or its gzip body exceeds the expansion ratio
-            limit (`compression_ratio_exceeded`).
+            (`chunk_too_large`), its gzip body exceeds the expansion ratio
+            limit (`compression_ratio_exceeded`), or the session already
+            stores 200 MiB of chunks (`session_too_large`; stop uploading
+            replay for this session). Do not resend it.
           content:
             application/json:
               schema:
@@ -310,9 +341,10 @@ paths:
                 $ref: ../schema/v1/error-response.json
         '503':
           description: >-
-            Write keys or project settings are not loaded, or object storage or
-            the replay index is failing or busy. Nothing was indexed; resend the
-            same chunk after Retry-After.
+            Write keys or project settings are not loaded, every object-storage
+            write slot is taken, or object storage or the replay index is
+            failing or busy. Nothing was indexed; resend the same chunk after
+            Retry-After.
           headers:
             Retry-After:
               required: true

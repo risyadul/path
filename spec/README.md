@@ -85,10 +85,16 @@ in replay.proto. HTTP 200 with `{"status":"accepted"}` means the chunk is
 stored and indexed. HTTP 403 (`replay_disabled`, `replay_not_sampled`) means
 stop uploading replay until a later config fetch enables it. HTTP 400 and 413
 are final for that chunk; 429 and 503 carry `Retry-After`, after which the SDK
-resends the same chunk. Resending a chunk replaces it, so retries are
-idempotent. A chunk that ends more than a minute in the future is shifted to
-end at arrival time; one that starts more than seven days before arrival is
-rejected with `stale_chunk`.
+resends the same chunk. The first stored copy of a chunk wins: resending the
+same chunk (the same bytes before gzip) returns 200, so retries are
+idempotent, while other content under a stored `chunk_index` gets 409
+`chunk_conflict`. Every chunk of a session must
+carry the same `anonymous_id` (409 `session_conflict`), and a session stores at
+most 200 MiB of chunks (413 `session_too_large`). HTTP 409 is final for that
+chunk. A chunk that ends more than a minute in the future is shifted to end at
+arrival time; one that starts more than seven days before arrival is rejected
+with `stale_chunk`. Chunks are stored under the session start encoded in the
+UUIDv7 `session_id`, which must be at most a day ahead of the server clock.
 
 ## Version and compatibility
 
@@ -122,10 +128,11 @@ must tolerate newer data during version skew.
 ## Fetch configuration
 
 Send `app_version`, `sdk_name`, and `sdk_version` with `GET /v1/config`. Use
-the SDK name and version reported in event context. The collector omits or
-rewrites masking rules that the requested SDK does not understand while
-preserving masking for sensitive elements. Cache responses by project and all
-three query values. Store and reuse an ETag only for the same cache key, and
+the SDK name and version reported in event context. The collector serves the
+same masking rules to every SDK name and version; it does not filter or rewrite
+them per SDK. Each SDK applies the tolerant-reader fallbacks above, which fail
+closed, so a rule it does not understand masks more, never less. Cache
+responses by project and all three query values. Store and reuse an ETag only for the same cache key, and
 use that cached configuration when the server returns HTTP 304.
 
 ## Validate
