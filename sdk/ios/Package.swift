@@ -13,7 +13,8 @@ let package = Package(
   targets: [
     .target(name: "PathCore", resources: [.copy("PrivacyInfo.xcprivacy")]),
     .target(name: "PathAutocapture", dependencies: ["PathCore"]),
-    .target(name: "PathReplay", dependencies: ["PathCore"]),
+    // Replay reuses autocapture's touch hook and its pathMasked/pathId markers, as on Android.
+    .target(name: "PathReplay", dependencies: ["PathCore", "PathAutocapture"]),
     // Test-only helpers (JSON Schema validator, spec locator); not part of any product.
     .target(name: "PathTestSupport", path: "Tests/PathTestSupport"),
     .testTarget(name: "PathCoreTests", dependencies: ["PathCore", "PathTestSupport"]),
@@ -21,7 +22,8 @@ let package = Package(
       name: "PathAutocaptureTests",
       dependencies: ["PathAutocapture", "PathCore", "PathTestSupport"]
     ),
-    .testTarget(name: "PathReplayTests", dependencies: ["PathReplay"]),
+    .testTarget(
+      name: "PathReplayTests", dependencies: ["PathReplay", "PathAutocapture", "PathCore"]),
   ],
   swiftLanguageModes: [.v6]
 )
