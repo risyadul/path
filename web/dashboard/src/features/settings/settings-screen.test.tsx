@@ -59,6 +59,8 @@ describe("Settings", () => {
     })
     const put = requests(fetch).find(({ method }) => method === "PUT")
     expect(put?.headers.get("X-Path-CSRF")).toBe("1")
+    // Never saved: the ETag is "none".
+    expect(put?.headers.get("If-Match")).toBe('"none"')
     expect(put?.body).toEqual({
       replay: {
         enabled: true,
@@ -111,6 +113,37 @@ describe("Settings", () => {
       screen.getByRole("switch", { name: "Record replays" }),
     ).toBeDisabled()
     expect(screen.getByRole("button", { name: "Save settings" })).toBeDisabled()
+  })
+
+  it("asks to reload when someone else saved first", async () => {
+    let current = saved
+    const fetch = installApi({
+      "GET /me": me,
+      "GET /projects/p1/settings": () => current,
+      "PUT /projects/p1/settings": apiError(409, "settings_conflict"),
+    })
+    const user = userEvent.setup()
+    renderDashboard("/settings?project=p1")
+    await user.click(
+      await screen.findByRole("switch", { name: "Record replays" }),
+    )
+    await user.click(screen.getByRole("button", { name: "Save settings" }))
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /Someone else saved these settings/,
+    )
+    const put = requests(fetch).find(({ method }) => method === "PUT")
+    expect(put?.headers.get("If-Match")).toBe('"2026-11-29T05:00:00Z"')
+
+    current = {
+      ...saved,
+      kill_switch: true,
+      updated_at: "2026-11-29T06:00:00Z",
+    }
+    await user.click(screen.getByRole("button", { name: "Reload settings" }))
+    expect(
+      await screen.findByRole("switch", { name: "Kill switch" }),
+    ).toBeChecked()
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument()
   })
 
   it("reports a refused save", async () => {

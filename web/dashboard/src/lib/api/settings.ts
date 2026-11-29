@@ -47,13 +47,26 @@ export function fetchSettings(
   })
 }
 
+/** The settings ETag: the quoted updated_at, or "none" before the first save. */
+export function settingsETag(updatedAt: string | null | undefined): string {
+  return `"${updatedAt ?? "none"}"`
+}
+
+/**
+ * Saves settings based on the version that was loaded. The API answers 409
+ * `settings_conflict` when someone else saved since then.
+ */
 export function saveSettings(
   projectId: string,
   settings: ProjectSettingsInput,
+  basedOn: string | null | undefined,
 ): Promise<ProjectSettings> {
   return apiRequest(`${projectPath(projectId)}/settings`, {
     method: "PUT",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      "If-Match": settingsETag(basedOn),
+    },
     body: JSON.stringify(settings),
     decode: (body) => settingsSchema.parse(body),
   })

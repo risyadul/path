@@ -196,12 +196,14 @@ function SettingsForm({
   const queryClient = useQueryClient()
   const [draft, setDraft] = useState(() => toDraft(settings))
   const [problem, setProblem] = useState<string | null>(null)
+  const [conflict, setConflict] = useState(false)
   const update = (patch: Partial<Draft>) => {
     setDraft((previous) => ({ ...previous, ...patch }))
     setProblem(null)
   }
   const save = useMutation({
-    mutationFn: (body: ProjectSettingsInput) => saveSettings(projectId, body),
+    mutationFn: (body: ProjectSettingsInput) =>
+      saveSettings(projectId, body, settings.updated_at),
     onSuccess: (saved) => {
       queryClient.setQueryData(settingsQueryKey(projectId), saved)
       toast.success("Settings saved", {
@@ -209,6 +211,13 @@ function SettingsForm({
       })
     },
     onError: (error) => {
+      if (apiErrorCode(error) === "settings_conflict") {
+        setConflict(true)
+        setProblem(
+          "Someone else saved these settings after you opened them. Reload to see their changes, then make yours again.",
+        )
+        return
+      }
       setProblem(
         apiErrorCode(error) === "forbidden"
           ? "Only project owners and admins can change settings."
@@ -516,6 +525,19 @@ function SettingsForm({
         <Button type="submit" disabled={!canEdit || save.isPending}>
           {save.isPending ? "Saving…" : "Save settings"}
         </Button>
+        {conflict ? (
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => {
+              void queryClient.invalidateQueries({
+                queryKey: settingsQueryKey(projectId),
+              })
+            }}
+          >
+            Reload settings
+          </Button>
+        ) : null}
         {problem ? (
           <p id="settings-problem" role="alert" className="text-sm text-danger">
             {problem}
