@@ -59,10 +59,12 @@ internal class PlatformPixelCopier(
 
 /**
  * Main-thread half of replay. Per root window it registers draw/layout/scroll listeners that only
- * bump counters in [CaptureGate]. When the replay thread arms a capture it adds one
- * [MessageQueue.IdleHandler]; on idle it checks the last frame and the shared main-thread budget,
- * walks the tree once for mask rectangles (≤ [MAX_CAPTURE_NANOS], aborting and skipping past it)
- * and requests a [PixelCopy] delivered on the replay thread. FLAG_SECURE windows are never copied.
+ * bump counters in [CaptureGate], and only while the controller says replay could record: they are
+ * removed after replay opt-out and, on their next call, once the kill switch has tripped. When the
+ * replay thread arms a capture it adds one [MessageQueue.IdleHandler]; on idle it checks the last
+ * frame and the shared main-thread budget, walks the tree once for mask rectangles
+ * (≤ [MAX_CAPTURE_NANOS], aborting and skipping past it) and requests a [PixelCopy] delivered on
+ * the replay thread. FLAG_SECURE windows are never copied.
  * Touches come from autocapture's Window.Callback hook, MOVE coalesced to 10 Hz; touches on
  * FLAG_SECURE windows are dropped so a PIN pad cannot be rebuilt from the trail.
  */
@@ -94,10 +96,13 @@ internal class ReplayRecorder(
     private val location = IntArray(2)
     private val rects = MaskRects()
     private var pooled: Bitmap? = null
+    private var isListening = false
+    private var isDetachPosted = false
 
-    private val drawListener = ViewTreeObserver.OnDrawListener { gate.onDraw() }
-    private val layoutListener = ViewTreeObserver.OnGlobalLayoutListener { gate.onGeometryChanged() }
-    private val scrollListener = ViewTreeObserver.OnScrollChangedListener { gate.onGeometryChanged() }
+    // A tripped kill switch stops every guarded call, so the listeners detach themselves.
+    private val drawListener = ViewTreeObserver.OnDrawListener { onTreeChanged(isGeometry = false) }
+    private val layoutListener = ViewTreeObserver.OnGlobalLayoutListener { onTreeChanged(isGeometry = true) }
+    private val scrollListener = ViewTreeObserver.OnScrollChangedListener { onTreeChanged(isGeometry = true) }
 
     private val idleHandler =
         MessageQueue.IdleHandler {
@@ -128,6 +133,20 @@ internal class ReplayRecorder(
         }
     }
 
+    override fun setListening(isListening: Boolean) {
+        mainHandler.post {
+            KillSwitch.guard {
+                if (this.isListening == isListening) return@guard
+                if (isListening) {
+                    this.isListening = true
+                    windows.keys.toList().forEach(::track)
+                } else {
+                    detachListeners()
+                }
+            }
+        }
+    }
+
     // Window tracking.
 
     override fun onWindowTracked(window: Window) {
@@ -136,14 +155,54 @@ internal class ReplayRecorder(
 
     fun track(window: Window) {
         windows[window] = true
-        val decor = window.peekDecorView() ?: return
-        if (decors.put(decor, true) != null) return
+        val decor = window.peekDecorView()
+        if (isListening && decor != null && decors.put(decor, true) == null) attach(window, decor)
+    }
+
+    private fun attach(
+        window: Window,
+        decor: View,
+    ) {
         val observer = decor.viewTreeObserver
         observer.addOnDrawListener(drawListener)
         observer.addOnGlobalLayoutListener(layoutListener)
         observer.addOnScrollChangedListener(scrollListener)
         if (controller.isActive) frameMonitor?.attach(window)
         gate.onGeometryChanged()
+    }
+
+    /** A counter bump; once the kill switch has tripped, guarded calls stop, so the listeners detach. */
+    private fun onTreeChanged(isGeometry: Boolean) {
+        when {
+            KillSwitch.isTripped -> postDetach()
+            isGeometry -> gate.onGeometryChanged()
+            else -> gate.onDraw()
+        }
+    }
+
+    /** Not guarded: it must also run after the kill switch has tripped. Never inside a draw pass. */
+    private fun postDetach() {
+        if (isDetachPosted) return
+        isDetachPosted = true
+        mainHandler.post {
+            isDetachPosted = false
+            // The kill switch has tripped already: an error here has nowhere else to go.
+            runCatching(::detachListeners)
+        }
+    }
+
+    private fun detachListeners() {
+        isListening = false
+        for (decor in decors.keys) {
+            val observer = decor.viewTreeObserver
+            // A dead observer was replaced on attach and took its listeners with it.
+            if (!observer.isAlive) continue
+            observer.removeOnDrawListener(drawListener)
+            observer.removeOnGlobalLayoutListener(layoutListener)
+            observer.removeOnScrollChangedListener(scrollListener)
+        }
+        decors.clear()
+        frameMonitor?.detachAll()
     }
 
     /** The window to capture: the focused tracked window, else the resumed Activity's. */

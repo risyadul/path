@@ -32,6 +32,12 @@ internal interface RecorderHooks {
 
     /** Replay turned on or off (attach/detach frame metrics). Called from the replay thread. */
     fun onActiveChanged(isActive: Boolean)
+
+    /**
+     * Whether the draw/layout/scroll listeners should be attached at all: false after replay
+     * opt-out or a kill switch, true while replay could record. Called from the replay thread.
+     */
+    fun setListening(isListening: Boolean)
 }
 
 /** Schedules upload work off the replay thread. */
@@ -108,6 +114,7 @@ internal class ReplayController(
     private var diskErrorSessionId: String? = null
     private var lastWasSecure = false
     private var wasUploadAllowed = false
+    private var isListening: Boolean? = null
     private val tick = Runnable { guarded(::onTick) }
 
     val bridgeListener: ReplayBridge.Listener =
@@ -318,6 +325,11 @@ internal class ReplayController(
                 ),
             )
         quality = verdict.quality
+        val shouldListen = isOptedIn && !host.isKilled && !config.killSwitch
+        if (shouldListen != isListening) {
+            isListening = shouldListen
+            hooks?.setListening(shouldListen)
+        }
         if (verdict.isActive != isActive) {
             isActive = verdict.isActive
             PathLog.debug("Replay ${if (isActive) "on" else "off: ${verdict.reason}"}")

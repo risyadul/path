@@ -45,6 +45,16 @@ class ReplayUploaderTest {
     }
 
     @Test
+    fun `a chunk already read is not sent once consent is withdrawn`() {
+        queue.enqueue(byteArrayOf(1, 2))
+        var checks = 0
+        // Allowed at the top of the loop, withdrawn while the chunk is being read.
+        assertNull(uploader.flush { checks++ == 0 })
+        assertTrue(calls.isEmpty())
+        assertTrue(checks >= 2)
+    }
+
+    @Test
     fun `accepted chunks are deleted and sent with the replay headers`() {
         queue.enqueue(byteArrayOf(1, 2))
         queue.enqueue(byteArrayOf(3))

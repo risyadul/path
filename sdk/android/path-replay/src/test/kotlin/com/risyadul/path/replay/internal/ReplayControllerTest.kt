@@ -426,6 +426,69 @@ class ReplayControllerTest {
         assertEquals(2, touchRecords(controller))
     }
 
+    /** A controller wired to a recorder like PathReplay.install does, with replay consent. */
+    private fun wired(): Pair<ReplayController, ReplayRecorder> {
+        val controller = controller()
+        val recorder = recorder(controller, RecordingCopier(Color.WHITE))
+        controller.hooks = recorder
+        controller.start(CONFIG)
+        controller.setConsent(true)
+        controller.onForeground(true)
+        controller.bridgeListener.onEvent(event())
+        idle()
+        return controller to recorder
+    }
+
+    /** Whether a global layout reaches the capture gate (the listeners are attached). */
+    private fun isListening(
+        controller: ReplayController,
+        activity: Activity,
+    ): Boolean {
+        controller.gate.beginWalk()
+        activity.window.decorView.viewTreeObserver
+            .dispatchOnGlobalLayout()
+        idle()
+        return controller.gate.isDirty
+    }
+
+    @Test
+    fun `opting out removes the draw, layout and scroll listeners`() {
+        val (controller, recorder) = wired()
+        val activity = activityWithText()
+        recorder.onActivityResumed(activity)
+        idle()
+        assertTrue(isListening(controller, activity))
+
+        controller.setConsent(false)
+        idle()
+        assertFalse(isListening(controller, activity))
+
+        controller.setConsent(true)
+        idle()
+        assertTrue(isListening(controller, activity))
+    }
+
+    @Test
+    fun `the kill switch removes the listeners`() {
+        val (controller, recorder) = wired()
+        val activity = activityWithText()
+        recorder.onActivityResumed(activity)
+        idle()
+        assertTrue(isListening(controller, activity))
+        val tripped =
+            com.risyadul.path.internal.KillSwitch::class.java
+                .getDeclaredField("trippedBy")
+                .apply { isAccessible = true }
+        try {
+            com.risyadul.path.internal.KillSwitch
+                .trip(IllegalStateException("test"))
+            assertFalse(isListening(controller, activity))
+        } finally {
+            tripped.set(null, null)
+        }
+        assertFalse("listeners stay removed", isListening(controller, activity))
+    }
+
     @Test
     fun `nothing is captured while replay is inactive`() {
         val controller = controller()

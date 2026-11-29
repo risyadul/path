@@ -119,6 +119,8 @@ internal class ReplayUploader(
                     queue.remove(chunk)
                     return@repeat
                 }
+            // Consent may have been withdrawn while the chunk was read: never send it then.
+            if (isPaused || !isAllowed()) return null
             val delay = send(destination, body)
             when (delay) {
                 SENT_OK -> {
