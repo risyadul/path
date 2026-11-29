@@ -17,7 +17,7 @@ Replay chunks go to an S3-compatible object store. By default `deploy/.env.examp
 
 HAProxy publishes `http://127.0.0.1:18080` and forwards TCP to Caddy. Set `PATH_HTTP_PORT` to change the host port. `/healthz` and `/v1/*` route to the collector, and `/api/*` routes to the API. Every other path serves the dashboard. Each service's `/readyz` endpoint is reachable from inside Compose on port 8080; the edge returns 404 for `/readyz`.
 
-ClickHouse HTTP (8123), Postgres (5432), and SeaweedFS S3 (8333) are reachable on the Compose network. If the default `172.31.242.0/24` network conflicts with another network, set `PATH_NETWORK_SUBNET`, `PATH_NETWORK_IP_RANGE`, `PATH_COLLECTOR_IP`, `PATH_API_IP`, `PATH_MIGRATE_IP`, `PATH_CADDY_IP`, and `PATH_EDGE_IP` together. Pick five distinct IPv4 service addresses outside the dynamic range and leave the gateway available. The default dynamic range is `172.31.242.128/25`. Recreate the Compose network after changing these settings.
+ClickHouse HTTP (8123), Postgres (5432), and SeaweedFS S3 (8333) are reachable on the Compose network. If the default `172.31.242.0/24` network conflicts with another network, set `PATH_NETWORK_SUBNET`, `PATH_NETWORK_IP_RANGE`, `PATH_COLLECTOR_IP`, `PATH_API_IP`, `PATH_MIGRATE_IP`, `PATH_CADDY_IP`, and `PATH_EDGE_IP` together. Pick five distinct IPv4 service addresses (six with the parity job's `PATH_PARITY_IP`) outside the dynamic range and leave the gateway available. The default dynamic range is `172.31.242.128/25`. Recreate the Compose network after changing these settings.
 
 The ClickHouse migration user uses SHA-256 authentication and accepts connections from the migrator's fixed IP or IPv4 loopback. The migrator provisions `path_ingest` for inserts and `path_query` for read-only queries. Each account accepts connections only from its service's fixed IPv4 address. The query profile caps each query at 15 seconds and 512 MiB.
 
@@ -48,6 +48,12 @@ The collector writes replay chunks and the API reads and expires them through th
 | `PATH_S3_FORCE_PATH_STYLE` | `1` | `0` uses virtual-hosted addressing (`<bucket>.<endpoint host>`). |
 
 To use an external store, remove `bundled-s3` from `COMPOSE_PROFILES` in `deploy/.env` and set the variables above; the collector and API start without the SeaweedFS container. Objects are named `replay/{project_id}/{yyyy}/{mm}/{dd}/{session_id}/{chunk_index:08}.pb.gz` and stored with `Content-Encoding: gzip`. Path enforces replay retention itself, so do not add bucket lifecycle rules shorter than the longest project retention.
+
+## Shadow-mode parity job (optional)
+
+The `parity` service compares daily event counts from Mixpanel with Path's own counts and writes them to `path.parity_daily`, which the dashboard's Migration page reads. It is off by default and runs under the `parity` Compose profile: `docker compose --profile parity up -d parity`. The procedure, the gate and every setting are in [`docs/cutover.md`](../docs/cutover.md).
+
+Set `CLICKHOUSE_PARITY_PASSWORD` (distinct from the other ClickHouse passwords) and the migrator provisions a `path_parity` account that can only `SELECT` from `path.events` and `INSERT` into `path.parity_daily`, from `PATH_PARITY_IP` (default `172.31.242.15`; set it with the other service IPs). Without the password the migrator drops the account. The Mixpanel service account (`PATH_MIXPANEL_SERVICE_ACCOUNT_USER`, `PATH_MIXPANEL_SERVICE_ACCOUNT_SECRET`) belongs in `deploy/.env` only; the job never logs it and sends it only over HTTPS to the configured Mixpanel region.
 
 ## Edge and VPS firewall
 

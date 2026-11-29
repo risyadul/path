@@ -106,6 +106,9 @@ services:
       PATH_COLLECTOR_IP: ${PATH_COLLECTOR_IP:-172.31.242.10}
       PATH_API_IP: ${PATH_API_IP:-172.31.242.11}
       PATH_MIGRATE_IP: ${PATH_MIGRATE_IP:-172.31.242.12}
+      # Optional parity job account (path_parity); removed while unset.
+      CLICKHOUSE_PARITY_PASSWORD: ${CLICKHOUSE_PARITY_PASSWORD:-}
+      PATH_PARITY_IP: ${PATH_PARITY_IP:-172.31.242.15}
       # Optional first dashboard account; created once, then left unchanged.
       PATH_BOOTSTRAP_ADMIN_EMAIL: ${PATH_BOOTSTRAP_ADMIN_EMAIL:-}
       PATH_BOOTSTRAP_ADMIN_PASSWORD: ${PATH_BOOTSTRAP_ADMIN_PASSWORD:-}
@@ -201,6 +204,49 @@ services:
       interval: 5s
       timeout: 3s
       retries: 6
+
+  # Shadow-mode parity against Mixpanel (docs/cutover.md). Off by default:
+  # start it with `docker compose --profile parity up -d parity`.
+  parity:
+    profiles: [parity]
+    restart: unless-stopped
+    mem_limit: 128m
+    read_only: true
+    build:
+      context: ..
+      dockerfile: server/parity/Dockerfile
+    environment:
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_USER: path_parity
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PARITY_PASSWORD:-}
+      PATH_PARITY_PROJECT_ID: ${PATH_PARITY_PROJECT_ID:-}
+      PATH_MIXPANEL_PROJECT_ID: ${PATH_MIXPANEL_PROJECT_ID:-}
+      PATH_MIXPANEL_WORKSPACE_ID: ${PATH_MIXPANEL_WORKSPACE_ID:-}
+      PATH_MIXPANEL_SERVICE_ACCOUNT_USER: ${PATH_MIXPANEL_SERVICE_ACCOUNT_USER:-}
+      PATH_MIXPANEL_SERVICE_ACCOUNT_SECRET: ${PATH_MIXPANEL_SERVICE_ACCOUNT_SECRET:-}
+      PATH_MIXPANEL_REGION: ${PATH_MIXPANEL_REGION:-us}
+      PATH_MIXPANEL_TIMEZONE: ${PATH_MIXPANEL_TIMEZONE:-UTC}
+      PATH_MIXPANEL_WHERE: ${PATH_MIXPANEL_WHERE:-}
+      PATH_MIXPANEL_MAX_QUERIES_PER_HOUR: ${PATH_MIXPANEL_MAX_QUERIES_PER_HOUR:-}
+      PATH_PARITY_RUN_AT: ${PATH_PARITY_RUN_AT:-}
+      PATH_PARITY_LOOKBACK_DAYS: ${PATH_PARITY_LOOKBACK_DAYS:-}
+      PATH_PARITY_SETTLE_HOURS: ${PATH_PARITY_SETTLE_HOURS:-}
+      PATH_PARITY_MAX_EVENTS: ${PATH_PARITY_MAX_EVENTS:-}
+      PATH_PARITY_APP_ID: ${PATH_PARITY_APP_ID:-}
+      PATH_PARITY_APP_VERSION_PREFIX: ${PATH_PARITY_APP_VERSION_PREFIX:-}
+      PATH_PARITY_SDK_NAME: ${PATH_PARITY_SDK_NAME:-}
+      PATH_PARITY_PROPERTY: ${PATH_PARITY_PROPERTY:-}
+      PATH_PARITY_EXCLUDE_EVENTS: ${PATH_PARITY_EXCLUDE_EVENTS:-}
+      GOMEMLIMIT: 96MiB
+    networks:
+      default:
+        ipv4_address: ${PATH_PARITY_IP:-172.31.242.15}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      clickhouse:
+        condition: service_healthy
+    stop_grace_period: 10s
 
   caddy:
     build:

@@ -1,0 +1,122 @@
+[
+  {
+    "project_id": "0b9b7a46-8f0f-4f4e-9d3e-2f4c51b2b8a1",
+    "day": "2026-11-26",
+    "source": "mixpanel",
+    "event": "App Opened",
+    "source_count": 1000,
+    "path_count": 1000,
+    "diff_ratio": 0,
+    "computed_at": "2026-11-28 20:30:00.000"
+  },
+  {
+    "project_id": "0b9b7a46-8f0f-4f4e-9d3e-2f4c51b2b8a1",
+    "day": "2026-11-27",
+    "source": "mixpanel",
+    "event": "App Opened",
+    "source_count": 1000,
+    "path_count": 1030,
+    "diff_ratio": 0.03,
+    "computed_at": "2026-11-28 20:30:00.000"
+  },
+  {
+    "project_id": "0b9b7a46-8f0f-4f4e-9d3e-2f4c51b2b8a1",
+    "day": "2026-11-28",
+    "source": "mixpanel",
+    "event": "App Opened",
+    "source_count": 1000,
+    "path_count": 995,
+    "diff_ratio": -0.005,
+    "computed_at": "2026-11-28 20:30:00.000"
+  },
+  {
+    "project_id": "0b9b7a46-8f0f-4f4e-9d3e-2f4c51b2b8a1",
+    "day": "2026-11-26",
+    "source": "mixpanel",
+    "event": "Order Created",
+    "source_count": 100,
+    "path_count": 100,
+    "diff_ratio": 0,
+    "computed_at": "2026-11-28 20:30:00.000"
+  },
+  {
+    "project_id": "0b9b7a46-8f0f-4f4e-9d3e-2f4c51b2b8a1",
+    "day": "2026-11-27",
+    "source": "mixpanel",
+    "event": "Order Created",
+    "source_count": 200,
+    "path_count": 199,
+    "diff_ratio": -0.005,
+    "computed_at": "2026-11-28 20:30:00.000"
+  },
+  {
+    "project_id": "0b9b7a46-8f0f-4f4e-9d3e-2f4c51b2b8a1",
+    "day": "2026-11-28",
+    "source": "mixpanel",
+    "event": "Order Created",
+    "source_count": 300,
+    "path_count": 300,
+    "diff_ratio": 0,
+    "computed_at": "2026-11-28 20:30:00.000"
+  },
+  {
+    "project_id": "0b9b7a46-8f0f-4f4e-9d3e-2f4c51b2b8a1",
+    "day": "2026-11-26",
+    "source": "mixpanel",
+    "event": "Order Placed",
+    "source_count": 0,
+    "path_count": 0,
+    "diff_ratio": null,
+    "computed_at": "2026-11-28 20:30:00.000"
+  },
+  {
+    "project_id": "0b9b7a46-8f0f-4f4e-9d3e-2f4c51b2b8a1",
+    "day": "2026-11-27",
+    "source": "mixpanel",
+    "event": "Order Placed",
+    "source_count": 0,
+    "path_count": 0,
+    "diff_ratio": null,
+    "computed_at": "2026-11-28 20:30:00.000"
+  },
+  {
+    "project_id": "0b9b7a46-8f0f-4f4e-9d3e-2f4c51b2b8a1",
+    "day": "2026-11-28",
+    "source": "mixpanel",
+    "event": "Order Placed",
+    "source_count": 40,
+    "path_count": 0,
+    "diff_ratio": -1,
+    "computed_at": "2026-11-28 20:30:00.000"
+  },
+  {
+    "project_id": "0b9b7a46-8f0f-4f4e-9d3e-2f4c51b2b8a1",
+    "day": "2026-11-26",
+    "source": "mixpanel",
+    "event": "order_created",
+    "source_count": 0,
+    "path_count": 0,
+    "diff_ratio": null,
+    "computed_at": "2026-11-28 20:30:00.000"
+  },
+  {
+    "project_id": "0b9b7a46-8f0f-4f4e-9d3e-2f4c51b2b8a1",
+    "day": "2026-11-27",
+    "source": "mixpanel",
+    "event": "order_created",
+    "source_count": 0,
+    "path_count": 12,
+    "diff_ratio": null,
+    "computed_at": "2026-11-28 20:30:00.000"
+  },
+  {
+    "project_id": "0b9b7a46-8f0f-4f4e-9d3e-2f4c51b2b8a1",
+    "day": "2026-11-28",
+    "source": "mixpanel",
+    "event": "order_created",
+    "source_count": 0,
+    "path_count": 0,
+    "diff_ratio": null,
+    "computed_at": "2026-11-28 20:30:00.000"
+  }
+]

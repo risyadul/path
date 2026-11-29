@@ -1,0 +1,469 @@
+{
+  "source": "mixpanel",
+  "status": "fail",
+  "required_days": 14,
+  "days_collected": 14,
+  "passing_streak_days": 0,
+  "tolerance": 0.02,
+  "top_n": 50,
+  "window": {
+    "from": "2026-11-01",
+    "to": "2026-11-14"
+  },
+  "last_computed_at": "2026-11-29T03:00:04Z",
+  "stale": false,
+  "events": [
+    {
+      "event": "App Opened",
+      "rank": 1,
+      "source_total": 28000,
+      "path_total": 27930,
+      "max_abs_diff_ratio": 0.03,
+      "days_within": 13,
+      "days_evaluated": 14,
+      "within_tolerance": false,
+      "daily": [
+        {
+          "day": "2026-11-01",
+          "source_count": 2000,
+          "path_count": 1990,
+          "diff_ratio": -0.005,
+          "within": true
+        },
+        {
+          "day": "2026-11-02",
+          "source_count": 2000,
+          "path_count": 1990,
+          "diff_ratio": -0.005,
+          "within": true
+        },
+        {
+          "day": "2026-11-03",
+          "source_count": 2000,
+          "path_count": 1990,
+          "diff_ratio": -0.005,
+          "within": true
+        },
+        {
+          "day": "2026-11-04",
+          "source_count": 2000,
+          "path_count": 1990,
+          "diff_ratio": -0.005,
+          "within": true
+        },
+        {
+          "day": "2026-11-05",
+          "source_count": 2000,
+          "path_count": 1990,
+          "diff_ratio": -0.005,
+          "within": true
+        },
+        {
+          "day": "2026-11-06",
+          "source_count": 2000,
+          "path_count": 1990,
+          "diff_ratio": -0.005,
+          "within": true
+        },
+        {
+          "day": "2026-11-07",
+          "source_count": 2000,
+          "path_count": 1990,
+          "diff_ratio": -0.005,
+          "within": true
+        },
+        {
+          "day": "2026-11-08",
+          "source_count": 2000,
+          "path_count": 1990,
+          "diff_ratio": -0.005,
+          "within": true
+        },
+        {
+          "day": "2026-11-09",
+          "source_count": 2000,
+          "path_count": 1990,
+          "diff_ratio": -0.005,
+          "within": true
+        },
+        {
+          "day": "2026-11-10",
+          "source_count": 2000,
+          "path_count": 2060,
+          "diff_ratio": 0.03,
+          "within": false
+        },
+        {
+          "day": "2026-11-11",
+          "source_count": 2000,
+          "path_count": 1990,
+          "diff_ratio": -0.005,
+          "within": true
+        },
+        {
+          "day": "2026-11-12",
+          "source_count": 2000,
+          "path_count": 1990,
+          "diff_ratio": -0.005,
+          "within": true
+        },
+        {
+          "day": "2026-11-13",
+          "source_count": 2000,
+          "path_count": 1990,
+          "diff_ratio": -0.005,
+          "within": true
+        },
+        {
+          "day": "2026-11-14",
+          "source_count": 2000,
+          "path_count": 1990,
+          "diff_ratio": -0.005,
+          "within": true
+        }
+      ]
+    },
+    {
+      "event": "Order Created",
+      "rank": 2,
+      "source_total": 14000,
+      "path_total": 14070,
+      "max_abs_diff_ratio": 0.005,
+      "days_within": 14,
+      "days_evaluated": 14,
+      "within_tolerance": true,
+      "daily": [
+        {
+          "day": "2026-11-01",
+          "source_count": 1000,
+          "path_count": 1005,
+          "diff_ratio": 0.005,
+          "within": true
+        },
+        {
+          "day": "2026-11-02",
+          "source_count": 1000,
+          "path_count": 1005,
+          "diff_ratio": 0.005,
+          "within": true
+        },
+        {
+          "day": "2026-11-03",
+          "source_count": 1000,
+          "path_count": 1005,
+          "diff_ratio": 0.005,
+          "within": true
+        },
+        {
+          "day": "2026-11-04",
+          "source_count": 1000,
+          "path_count": 1005,
+          "diff_ratio": 0.005,
+          "within": true
+        },
+        {
+          "day": "2026-11-05",
+          "source_count": 1000,
+          "path_count": 1005,
+          "diff_ratio": 0.005,
+          "within": true
+        },
+        {
+          "day": "2026-11-06",
+          "source_count": 1000,
+          "path_count": 1005,
+          "diff_ratio": 0.005,
+          "within": true
+        },
+        {
+          "day": "2026-11-07",
+          "source_count": 1000,
+          "path_count": 1005,
+          "diff_ratio": 0.005,
+          "within": true
+        },
+        {
+          "day": "2026-11-08",
+          "source_count": 1000,
+          "path_count": 1005,
+          "diff_ratio": 0.005,
+          "within": true
+        },
+        {
+          "day": "2026-11-09",
+          "source_count": 1000,
+          "path_count": 1005,
+          "diff_ratio": 0.005,
+          "within": true
+        },
+        {
+          "day": "2026-11-10",
+          "source_count": 1000,
+          "path_count": 1005,
+          "diff_ratio": 0.005,
+          "within": true
+        },
+        {
+          "day": "2026-11-11",
+          "source_count": 1000,
+          "path_count": 1005,
+          "diff_ratio": 0.005,
+          "within": true
+        },
+        {
+          "day": "2026-11-12",
+          "source_count": 1000,
+          "path_count": 1005,
+          "diff_ratio": 0.005,
+          "within": true
+        },
+        {
+          "day": "2026-11-13",
+          "source_count": 1000,
+          "path_count": 1005,
+          "diff_ratio": 0.005,
+          "within": true
+        },
+        {
+          "day": "2026-11-14",
+          "source_count": 1000,
+          "path_count": 1005,
+          "diff_ratio": 0.005,
+          "within": true
+        }
+      ]
+    },
+    {
+      "event": "Order Placed",
+      "rank": 3,
+      "source_total": 560,
+      "path_total": 0,
+      "max_abs_diff_ratio": 1,
+      "days_within": 0,
+      "days_evaluated": 14,
+      "within_tolerance": false,
+      "daily": [
+        {
+          "day": "2026-11-01",
+          "source_count": 40,
+          "path_count": 0,
+          "diff_ratio": -1,
+          "within": false
+        },
+        {
+          "day": "2026-11-02",
+          "source_count": 40,
+          "path_count": 0,
+          "diff_ratio": -1,
+          "within": false
+        },
+        {
+          "day": "2026-11-03",
+          "source_count": 40,
+          "path_count": 0,
+          "diff_ratio": -1,
+          "within": false
+        },
+        {
+          "day": "2026-11-04",
+          "source_count": 40,
+          "path_count": 0,
+          "diff_ratio": -1,
+          "within": false
+        },
+        {
+          "day": "2026-11-05",
+          "source_count": 40,
+          "path_count": 0,
+          "diff_ratio": -1,
+          "within": false
+        },
+        {
+          "day": "2026-11-06",
+          "source_count": 40,
+          "path_count": 0,
+          "diff_ratio": -1,
+          "within": false
+        },
+        {
+          "day": "2026-11-07",
+          "source_count": 40,
+          "path_count": 0,
+          "diff_ratio": -1,
+          "within": false
+        },
+        {
+          "day": "2026-11-08",
+          "source_count": 40,
+          "path_count": 0,
+          "diff_ratio": -1,
+          "within": false
+        },
+        {
+          "day": "2026-11-09",
+          "source_count": 40,
+          "path_count": 0,
+          "diff_ratio": -1,
+          "within": false
+        },
+        {
+          "day": "2026-11-10",
+          "source_count": 40,
+          "path_count": 0,
+          "diff_ratio": -1,
+          "within": false
+        },
+        {
+          "day": "2026-11-11",
+          "source_count": 40,
+          "path_count": 0,
+          "diff_ratio": -1,
+          "within": false
+        },
+        {
+          "day": "2026-11-12",
+          "source_count": 40,
+          "path_count": 0,
+          "diff_ratio": -1,
+          "within": false
+        },
+        {
+          "day": "2026-11-13",
+          "source_count": 40,
+          "path_count": 0,
+          "diff_ratio": -1,
+          "within": false
+        },
+        {
+          "day": "2026-11-14",
+          "source_count": 40,
+          "path_count": 0,
+          "diff_ratio": -1,
+          "within": false
+        }
+      ]
+    },
+    {
+      "event": "Voucher Applied",
+      "rank": 4,
+      "source_total": 150,
+      "path_total": 150,
+      "max_abs_diff_ratio": 0,
+      "days_within": 14,
+      "days_evaluated": 14,
+      "within_tolerance": true,
+      "daily": [
+        {
+          "day": "2026-11-01",
+          "source_count": 0,
+          "path_count": 0,
+          "diff_ratio": null,
+          "within": true
+        },
+        {
+          "day": "2026-11-02",
+          "source_count": 0,
+          "path_count": 0,
+          "diff_ratio": null,
+          "within": true
+        },
+        {
+          "day": "2026-11-03",
+          "source_count": 0,
+          "path_count": 0,
+          "diff_ratio": null,
+          "within": true
+        },
+        {
+          "day": "2026-11-04",
+          "source_count": 0,
+          "path_count": 0,
+          "diff_ratio": null,
+          "within": true
+        },
+        {
+          "day": "2026-11-05",
+          "source_count": 0,
+          "path_count": 0,
+          "diff_ratio": null,
+          "within": true
+        },
+        {
+          "day": "2026-11-06",
+          "source_count": 0,
+          "path_count": 0,
+          "diff_ratio": null,
+          "within": true
+        },
+        {
+          "day": "2026-11-07",
+          "source_count": 0,
+          "path_count": 0,
+          "diff_ratio": null,
+          "within": true
+        },
+        {
+          "day": "2026-11-08",
+          "source_count": 0,
+          "path_count": 0,
+          "diff_ratio": null,
+          "within": true
+        },
+        {
+          "day": "2026-11-09",
+          "source_count": 0,
+          "path_count": 0,
+          "diff_ratio": null,
+          "within": true
+        },
+        {
+          "day": "2026-11-10",
+          "source_count": 0,
+          "path_count": 0,
+          "diff_ratio": null,
+          "within": true
+        },
+        {
+          "day": "2026-11-11",
+          "source_count": 0,
+          "path_count": 0,
+          "diff_ratio": null,
+          "within": true
+        },
+        {
+          "day": "2026-11-12",
+          "source_count": 50,
+          "path_count": 50,
+          "diff_ratio": 0,
+          "within": true
+        },
+        {
+          "day": "2026-11-13",
+          "source_count": 50,
+          "path_count": 50,
+          "diff_ratio": 0,
+          "within": true
+        },
+        {
+          "day": "2026-11-14",
+          "source_count": 50,
+          "path_count": 50,
+          "diff_ratio": 0,
+          "within": true
+        }
+      ]
+    }
+  ],
+  "path_only": [
+    {
+      "event": "order_created",
+      "count": 168
+    }
+  ],
+  "source_only": [
+    {
+      "event": "Order Placed",
+      "count": 560
+    }
+  ]
+}
