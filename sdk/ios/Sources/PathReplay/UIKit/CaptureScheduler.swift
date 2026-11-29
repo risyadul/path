@@ -61,7 +61,8 @@
   /// Decides when to capture: only after the screen was marked dirty, at most `maxFPS` times a
   /// second, from a timer that runs in the default run loop mode (so never while the user is
   /// scrolling or dragging), and only when the main thread was idle and the last iteration
-  /// was not slow. One extra check follows each capture to catch the end of animations.
+  /// was not slow. A main thread that stays busy is never captured: the check backs off and
+  /// waits. One extra check follows each capture to catch the end of animations.
   @MainActor
   final class CaptureScheduler {
     enum Outcome {
@@ -78,9 +79,8 @@
     /// Longer than a busy retry, so a looping animation costs at most a few partial passes a
     /// second.
     static let animationRetryDelay: TimeInterval = 0.3
-    /// Continuous animations never leave the main thread idle; capture anyway after this,
-    /// provided the last iteration was not slow.
-    static let maxIdleWait: CFTimeInterval = 2
+    /// Retries while the main thread stays busy back off up to this.
+    static let maxBusyRetryDelay: TimeInterval = 1
     static let settleDelay: TimeInterval = 0.6
 
     let probe: RunLoopProbe
@@ -89,7 +89,7 @@
     private(set) var isDirty = false
     private var isRunning = false
     private var lastCaptureAt: CFTimeInterval = -.infinity
-    private var dirtySince: CFTimeInterval?
+    private var busyRetryDelay = CaptureScheduler.busyRetryDelay
     private var timer: Timer?
     private var timerFireAt: CFTimeInterval = .infinity
     private var settleTimer: Timer?
@@ -113,7 +113,6 @@
     func stop() {
       isRunning = false
       isDirty = false
-      dirtySince = nil
       probe.stop()
       cancelTimer()
       settleTimer?.invalidate()
@@ -125,10 +124,7 @@
       guard isRunning else { return }
       if !isSettle { needsSettleCheck = true }
       let now = CACurrentMediaTime()
-      if !isDirty {
-        isDirty = true
-        dirtySince = now
-      }
+      isDirty = true
       arm(at: max(now, lastCaptureAt + minInterval))
     }
 
@@ -160,14 +156,16 @@
       if now < lastCaptureAt + minInterval {
         return arm(at: lastCaptureAt + minInterval)
       }
-      let wasSlow =
-        probe.lastBusy > probe.slowIterationThreshold
-        || now - probe.lastSlowAt < Self.busyRetryDelay
-      let waited = now - (dirtySince ?? now)
-      let isIdle = probe.lastSleep >= Self.idleSleepThreshold
-      if wasSlow || (!isIdle && waited < Self.maxIdleWait) {
-        return arm(at: now + Self.busyRetryDelay)
+      guard
+        Self.canCapture(
+          lastSleep: probe.lastSleep, lastBusy: probe.lastBusy, lastSlowAt: probe.lastSlowAt,
+          now: now, slowIterationThreshold: probe.slowIterationThreshold)
+      else {
+        arm(at: now + busyRetryDelay)
+        busyRetryDelay = min(busyRetryDelay * 2, Self.maxBusyRetryDelay)
+        return
       }
+      busyRetryDelay = Self.busyRetryDelay
       switch onCapture() {
       case .retry:
         arm(at: now + Self.busyRetryDelay)
@@ -175,13 +173,22 @@
         arm(at: now + Self.animationRetryDelay)
       case .finished:
         isDirty = false
-        dirtySince = nil
         lastCaptureAt = now
         if needsSettleCheck {
           needsSettleCheck = false
           scheduleSettleCheck()
         }
       }
+    }
+
+    /// The main thread slept long enough before its last iteration and no recent iteration was
+    /// slow. There is no exception for a thread that stays busy.
+    static func canCapture(
+      lastSleep: CFTimeInterval, lastBusy: CFTimeInterval, lastSlowAt: CFTimeInterval,
+      now: CFTimeInterval, slowIterationThreshold: CFTimeInterval
+    ) -> Bool {
+      let wasSlow = lastBusy > slowIterationThreshold || now - lastSlowAt < busyRetryDelay
+      return !wasSlow && lastSleep >= idleSleepThreshold
     }
 
     private func scheduleSettleCheck() {
