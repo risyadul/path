@@ -84,7 +84,8 @@ internal class MaskTags(
  * never by an inherited one, and password inputs never. App and third-party classes that override
  * `onDraw` or `dispatchDraw` (checked once per class) and views with bitmap backgrounds are masked
  * unless unmasked. A group masked on itself paints its whole bounds unless a descendant is
- * unmasked. Rotated or scaled views mask their whole transformed bounds. Gives up when [collect]'s deadline passes so the
+ * unmasked. Rotated or scaled views mask their whole transformed bounds, and their descendants are
+ * never skipped by an untransformed clip test. Gives up when [collect]'s deadline passes so the
  * capture can be skipped.
  */
 @MainThread
@@ -172,9 +173,12 @@ internal class MaskCollector(
             bottom = (parentY + view.top + matrixBounds.bottom).toInt() + 1
             if (ownTransform == null) ownTransform = intArrayOf(left, top, right, bottom, 0)
         }
-        val isOutsideX = right <= clipLeft || left >= clipRight
-        val isOutsideY = bottom <= clipTop || top >= clipBottom
-        if (isOutsideX || isOutsideY) return
+        // Under a transformed ancestor these bounds are untransformed, so they cannot be clipped.
+        if (transformed == null) {
+            val isOutsideX = right <= clipLeft || left >= clipRight
+            val isOutsideY = bottom <= clipTop || top >= clipBottom
+            if (isOutsideX || isOutsideY) return
+        }
 
         if (depth > 0 && depth < MAX_DEPTH) {
             segmentIndices[depth] = indexInParent

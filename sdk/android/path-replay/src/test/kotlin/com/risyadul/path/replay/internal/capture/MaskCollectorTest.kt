@@ -270,6 +270,29 @@ class MaskCollectorTest {
     }
 
     @Test
+    fun `content inside a scaled parent is masked even when its untransformed bounds are clipped`() {
+        // The card starts at x = 300 and is 200 px wide but scaled to half around its top-left
+        // corner, so its child at x = 150..200 is drawn at 375..400 inside the 400 px root. Its
+        // untransformed bounds (450..500) lie outside the root.
+        val child = text()
+        val card =
+            FrameLayout(context).apply {
+                pivotX = 0f
+                pivotY = 0f
+                scaleX = 0.5f
+                scaleY = 0.5f
+                addView(child, FrameLayout.LayoutParams(50, 50).apply { leftMargin = 150 })
+            }
+        val root = FrameLayout(context)
+        root.addView(card, FrameLayout.LayoutParams(200, 200).apply { leftMargin = 300 })
+        layout(root)
+        val rects = collect(root)
+        assertEquals(1, rects.size)
+        val rect = rects.single()
+        assertTrue("transformed bounds: $rects", rect[0] <= 375 && rect[2] >= 400 && rect[1] <= 0 && rect[3] >= 25)
+    }
+
+    @Test
     fun `remote rules mask and unmask by class path id and selector`() {
         val pay = text("Pay").apply { pathId("checkout.pay") }
         val banner = image()
