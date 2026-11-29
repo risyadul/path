@@ -9,6 +9,7 @@ import android.view.Window
 import android.view.inspector.WindowInspector
 import androidx.annotation.MainThread
 import androidx.annotation.RequiresApi
+import androidx.annotation.VisibleForTesting
 import com.risyadul.path.autocapture.PathWindows
 import com.risyadul.path.internal.KillSwitch
 import com.risyadul.path.internal.MainThreadBudget
@@ -20,7 +21,9 @@ import java.util.WeakHashMap
  * Wraps the [Window.Callback] of every window it is given, once. Activities and DialogFragments
  * hand their windows in directly. Other dialogs are found on API 29+ with the public
  * [WindowInspector] when a wrapped window loses focus (a dialog took it); their [Window] comes
- * from one hidden DecorView field, read reflectively, and that path turns itself off on failure.
+ * from one hidden DecorView field, read reflectively, and that path turns itself off for the
+ * process after its first failure (a DecorView without the field, or any reflection error).
+ * Other roots (PopupWindow's PopupDecorView) are skipped without counting as a failure.
  */
 @MainThread
 internal class WindowTracker(
@@ -33,6 +36,9 @@ internal class WindowTracker(
     private var isScanPosted = false
     private var decorWindowField: Field? = null
     private var isReflectionBroken = false
+
+    @get:VisibleForTesting
+    internal val isDialogDiscoveryBroken: Boolean get() = isReflectionBroken
     private val scan =
         Runnable {
             KillSwitch.guard { MainThreadBudget.shared.measure(MAX_SCAN_NANOS) { scanRootViews() } }
@@ -82,12 +88,18 @@ internal class WindowTracker(
     @RequiresApi(Build.VERSION_CODES.Q)
     private fun globalRootViews(): List<View> = WindowInspector.getGlobalWindowViews()
 
-    /** Reads `DecorView.mWindow`; any failure disables dialog discovery for the process. */
-    private fun windowOf(root: View): Window? {
-        if (isReflectionBroken) return null
+    /** Reads `DecorView.mWindow`; the first failure disables dialog discovery for the process. */
+    @VisibleForTesting
+    internal fun windowOf(root: View): Window? {
+        if (isReflectionBroken || !root.javaClass.name.endsWith(DECOR_VIEW)) return null
         return try {
             val field = decorWindowField ?: findWindowField(root.javaClass)?.also { decorWindowField = it }
-            field?.takeIf { it.declaringClass.isInstance(root) }?.get(root) as? Window
+            if (field == null || !field.declaringClass.isInstance(root)) {
+                isReflectionBroken = true
+                PathLog.debug("Dialog window discovery disabled: no DecorView window field")
+                return null
+            }
+            field.get(root) as? Window
         } catch (
             @Suppress("TooGenericExceptionCaught") failure: Exception,
         ) {
@@ -98,7 +110,6 @@ internal class WindowTracker(
     }
 
     private fun findWindowField(type: Class<*>): Field? {
-        if (!type.name.endsWith(DECOR_VIEW)) return null
         var current: Class<*>? = type
         while (current != null && current != View::class.java) {
             try {
@@ -113,7 +124,7 @@ internal class WindowTracker(
     private companion object {
         const val MAX_CHAIN = 8
         const val MAX_SCAN_NANOS = 1_000_000L
-        const val DECOR_VIEW = "DecorView"
+        const val DECOR_VIEW = ".DecorView"
         const val WINDOW_FIELD = "mWindow"
     }
 }
