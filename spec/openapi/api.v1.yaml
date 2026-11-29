@@ -17,7 +17,8 @@ info:
 
     Every member can read a project. Saved report and defined event changes
     need the `owner`, `admin` or `editor` role; `viewer` members get HTTP 403
-    with code `forbidden`. `GET /api/v1/me` lists the role per project.
+    with code `forbidden`. Project settings changes need `owner` or `admin`.
+    `GET /api/v1/me` lists the role per project.
 
     Wherever a query takes an event name (insights series, funnel steps,
     retention start and return events) it also takes a defined event:
@@ -737,6 +738,269 @@ paths:
           $ref: '#/components/responses/CsrfOrForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+  /api/v1/projects/{projectId}/settings:
+    get:
+      operationId: getProjectSettings
+      summary: Read the project's replay, masking and remote-config settings
+      description: |
+        Every member can read the settings. A project that was never saved
+        returns the defaults (replay off) with `updated_at` null.
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+      responses:
+        '200':
+          description: The project's settings.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectSettings'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      operationId: putProjectSettings
+      summary: Replace the project's settings
+      description: |
+        Owners and admins only; editors and viewers get HTTP 403 `forbidden`.
+        The body replaces every field and must satisfy the `/v1/config`
+        contract (spec/schema/v1/config-response.json) plus
+        `replay.retention_days` from 1 to 365. The collector serves the new
+        settings within about 30 seconds. Lowering the retention hides older
+        replays at once; the API's retention job deletes their objects
+        within an hour.
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProjectSettingsInput'
+      responses:
+        '200':
+          description: The saved settings.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectSettings'
+        '400':
+          $ref: '#/components/responses/InvalidQuery'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          description: Missing `X-Path-CSRF` header (`csrf_required`), or the user is not an owner or admin (`forbidden`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          description: The body is larger than 64 KiB (`too_large`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/v1/projects/{projectId}/replays:
+    get:
+      operationId: listReplays
+      summary: Recorded sessions, newest first
+      description: |
+        Lists sessions whose first replay chunk starts within the date range
+        (UTC days, at most 366). Chunks older than the project's current
+        `replay.retention_days` are hidden.
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - $ref: '#/components/parameters/DateFrom'
+        - $ref: '#/components/parameters/DateTo'
+        - name: person_id
+          in: query
+          description: Only sessions of this resolved person.
+          schema:
+            type: string
+            format: uuid
+        - name: screen
+          in: query
+          description: Only sessions that showed this screen.
+          schema:
+            type: string
+            maxLength: 255
+        - name: cursor
+          in: query
+          description: Opaque cursor from a previous `next_cursor`.
+          schema:
+            type: string
+            maxLength: 128
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+      responses:
+        '200':
+          description: One page of recorded sessions.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Replays'
+        '400':
+          description: Invalid query parameters (`invalid_request`) or `cursor` (`invalid_cursor`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/QueryTooExpensive'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /api/v1/projects/{projectId}/replays/{sessionId}:
+    get:
+      operationId: getReplay
+      summary: A recorded session's manifest
+      description: |
+        The session summary, its chunks in order with the URL that streams
+        each one, and up to 2,000 analytics events of the session for the
+        timeline. `events_truncated` is true when the session has more.
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - $ref: '#/components/parameters/SessionId'
+      responses:
+        '200':
+          description: The replay manifest.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReplayManifest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/QueryTooExpensive'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /api/v1/projects/{projectId}/replays/{sessionId}/chunks/{chunkIndex}:
+    get:
+      operationId: getReplayChunk
+      summary: Stream one stored replay chunk
+      description: |
+        The body is the `ReplayChunk` protobuf from
+        spec/replay/v1/replay.proto, sent with `Content-Encoding: gzip`
+        exactly as the SDK uploaded it, so browsers decompress it on the fly.
+        The object is looked up through the project's own replay index, so
+        IDs from other projects return HTTP 404.
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - $ref: '#/components/parameters/SessionId'
+        - name: chunkIndex
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 1000000
+      responses:
+        '200':
+          description: The chunk.
+          headers:
+            Content-Encoding:
+              schema:
+                type: string
+                const: gzip
+          content:
+            application/x-protobuf:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          description: Object storage or the replay index is unavailable (`unavailable`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/v1/projects/{projectId}/heatmaps/screens:
+    get:
+      operationId: listHeatmapScreens
+      summary: Screens with taps, most tapped first
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - $ref: '#/components/parameters/DateFrom'
+        - $ref: '#/components/parameters/DateTo'
+      responses:
+        '200':
+          description: Up to 200 screens.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HeatmapScreens'
+        '400':
+          $ref: '#/components/responses/InvalidQuery'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/QueryTooExpensive'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /api/v1/projects/{projectId}/heatmaps:
+    get:
+      operationId: getHeatmap
+      summary: Tap heatmap of one screen
+      description: |
+        Aggregates `$tap` autocapture events of the screen in the date range
+        (at most 92 days). `elements` ranks the 50 most tapped elements by
+        selector and path ID with median bounds in dp. `points` bins tap
+        positions (target bounds plus the offset inside the target) into
+        4 dp squares, filtered by `kind`. `frame` references the newest
+        replay frame of the screen within replay retention, for the
+        background; it is null when none was captured.
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - $ref: '#/components/parameters/DateFrom'
+        - $ref: '#/components/parameters/DateTo'
+        - name: screen
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 255
+        - name: kind
+          in: query
+          schema:
+            type: string
+            enum: [all, rage, dead]
+            default: all
+      responses:
+        '200':
+          description: The screen's heatmap.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Heatmap'
+        '400':
+          $ref: '#/components/responses/InvalidQuery'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/QueryTooExpensive'
+        '503':
+          $ref: '#/components/responses/Unavailable'
 components:
   securitySchemes:
     SessionCookie:
@@ -765,6 +1029,29 @@ components:
       schema:
         type: string
         format: uuid
+    SessionId:
+      name: sessionId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    DateFrom:
+      name: date_from
+      in: query
+      required: true
+      description: First UTC day, inclusive.
+      schema:
+        type: string
+        format: date
+    DateTo:
+      name: date_to
+      in: query
+      required: true
+      description: Last UTC day, inclusive.
+      schema:
+        type: string
+        format: date
     DefinedEventId:
       name: definedEventId
       in: path
@@ -1886,3 +2173,430 @@ components:
               query: {granularity: week}
               created_at: '2026-11-29T08:00:00Z'
               updated_at: '2026-11-29T08:05:00.123456Z'
+    ReplayQuality:
+      enum: [low, medium, high]
+    ProjectSettingsInput:
+      type: object
+      description: Unknown fields are rejected with HTTP 400.
+      required: [replay, masking_rules, blocked_app_versions, kill_switch]
+      properties:
+        replay:
+          type: object
+          required: [enabled, sample_rate, max_fps, quality_wifi, quality_cellular, cellular_allowed, retention_days]
+          properties:
+            enabled:
+              type: boolean
+            sample_rate:
+              type: number
+              minimum: 0
+              maximum: 1
+              description: Share of sessions recorded, sticky per session (spec/replay/v1/replay.proto).
+            max_fps:
+              type: integer
+              minimum: 1
+              maximum: 5
+            quality_wifi:
+              $ref: '#/components/schemas/ReplayQuality'
+            quality_cellular:
+              $ref: '#/components/schemas/ReplayQuality'
+            cellular_allowed:
+              type: boolean
+            retention_days:
+              type: integer
+              minimum: 1
+              maximum: 365
+              description: Days replay chunks are kept. Not sent to SDKs.
+        masking_rules:
+          type: array
+          maxItems: 200
+          description: Rules as in spec/schema/v1/config-response.json. Secure and password inputs are always masked.
+          items:
+            type: object
+            required: [match, action]
+            properties:
+              match:
+                type: object
+                additionalProperties: false
+                minProperties: 1
+                properties:
+                  class:
+                    type: string
+                    minLength: 1
+                    maxLength: 255
+                  path_id:
+                    type: string
+                    minLength: 1
+                    maxLength: 255
+                  selector:
+                    type: string
+                    minLength: 1
+                    maxLength: 255
+              action:
+                enum: [mask, unmask]
+        blocked_app_versions:
+          type: array
+          uniqueItems: true
+          maxItems: 500
+          items:
+            type: string
+            minLength: 1
+            maxLength: 255
+        kill_switch:
+          type: boolean
+      examples:
+        - replay:
+            enabled: true
+            sample_rate: 0.1
+            max_fps: 1
+            quality_wifi: medium
+            quality_cellular: low
+            cellular_allowed: false
+            retention_days: 30
+          masking_rules:
+            - match: {path_id: promo_banner}
+              action: unmask
+          blocked_app_versions: []
+          kill_switch: false
+    ProjectSettings:
+      allOf:
+        - $ref: '#/components/schemas/ProjectSettingsInput'
+      type: object
+      required: [updated_at]
+      properties:
+        updated_at:
+          description: When the settings were last saved, or null for defaults.
+          oneOf:
+            - type: string
+              format: date-time
+            - type: 'null'
+      examples:
+        - replay:
+            enabled: false
+            sample_rate: 0
+            max_fps: 1
+            quality_wifi: medium
+            quality_cellular: low
+            cellular_allowed: false
+            retention_days: 30
+          masking_rules: []
+          blocked_app_versions: []
+          kill_switch: false
+          updated_at: null
+    ReplaySummary:
+      type: object
+      required: [session_id, started_at, ended_at, duration_ms, person_id, user_id, anonymous_id, chunk_count, screens,
+        frame_count, secure_frame_count, touch_count, event_count, byte_size, app_version, os_name, os_version,
+        device_model, sdk_name, sdk_version]
+      properties:
+        session_id:
+          type: string
+          format: uuid
+        started_at:
+          type: string
+          format: date-time
+        ended_at:
+          type: string
+          format: date-time
+        duration_ms:
+          type: integer
+          minimum: 0
+        person_id:
+          type: string
+          format: uuid
+          description: The resolved person of the session's latest chunk.
+        user_id:
+          $ref: '#/components/schemas/NullableString'
+        anonymous_id:
+          type: string
+          format: uuid
+        chunk_count:
+          type: integer
+          minimum: 1
+        screens:
+          type: array
+          maxItems: 50
+          description: Screens in the order the session first showed them.
+          items:
+            type: string
+        frame_count:
+          type: integer
+          minimum: 0
+        secure_frame_count:
+          type: integer
+          minimum: 0
+          description: Placeholders for windows the SDK must not capture.
+        touch_count:
+          type: integer
+          minimum: 0
+        event_count:
+          type: integer
+          minimum: 0
+        byte_size:
+          type: integer
+          minimum: 0
+          description: Compressed bytes stored.
+        app_version:
+          type: string
+        os_name:
+          type: string
+        os_version:
+          type: string
+        device_model:
+          type: string
+        sdk_name:
+          type: string
+        sdk_version:
+          type: string
+    Replays:
+      type: object
+      required: [replays, next_cursor]
+      properties:
+        replays:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReplaySummary'
+        next_cursor:
+          $ref: '#/components/schemas/NullableString'
+      examples:
+        - replays:
+            - session_id: 019bc460-d001-7000-8000-000000000001
+              started_at: '2026-11-28T09:00:00.000Z'
+              ended_at: '2026-11-28T09:04:12.500Z'
+              duration_ms: 252500
+              person_id: 00000000-0000-4000-8000-000000000007
+              user_id: u7
+              anonymous_id: 019bc460-d002-7000-8000-000000000002
+              chunk_count: 9
+              screens: [Home, Product, Checkout]
+              frame_count: 120
+              secure_frame_count: 2
+              touch_count: 340
+              event_count: 41
+              byte_size: 412000
+              app_version: 1.2.0
+              os_name: Android
+              os_version: '15'
+              device_model: Pixel 9
+              sdk_name: path-android
+              sdk_version: 0.1.0
+          next_cursor: null
+    ReplayChunkRef:
+      type: object
+      required: [index, started_at, ended_at, byte_size, url]
+      properties:
+        index:
+          type: integer
+          minimum: 0
+        started_at:
+          type: string
+          format: date-time
+        ended_at:
+          type: string
+          format: date-time
+        byte_size:
+          type: integer
+          minimum: 0
+        url:
+          type: string
+          description: Same-origin path of getReplayChunk.
+    ReplayEvent:
+      type: object
+      required: [event_id, event, type, timestamp, screen_name, rage, dead]
+      properties:
+        event_id:
+          type: string
+          format: uuid
+        event:
+          type: string
+        type:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+        screen_name:
+          $ref: '#/components/schemas/NullableString'
+        rage:
+          type: boolean
+        dead:
+          type: boolean
+    ReplayManifest:
+      type: object
+      required: [replay, chunks, events, events_truncated]
+      properties:
+        replay:
+          $ref: '#/components/schemas/ReplaySummary'
+        chunks:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReplayChunkRef'
+        events:
+          type: array
+          maxItems: 2000
+          items:
+            $ref: '#/components/schemas/ReplayEvent'
+        events_truncated:
+          type: boolean
+    HeatmapScreens:
+      type: object
+      required: [screens]
+      properties:
+        screens:
+          type: array
+          maxItems: 200
+          items:
+            type: object
+            required: [screen_name, taps, rage_taps, dead_taps]
+            properties:
+              screen_name:
+                type: string
+              taps:
+                type: integer
+                minimum: 0
+              rage_taps:
+                type: integer
+                minimum: 0
+              dead_taps:
+                type: integer
+                minimum: 0
+      examples:
+        - screens:
+            - screen_name: Checkout
+              taps: 1200
+              rage_taps: 31
+              dead_taps: 88
+    HeatmapBounds:
+      type: object
+      required: [x, y, w, h]
+      properties:
+        x:
+          type: number
+        y:
+          type: number
+        w:
+          type: number
+        h:
+          type: number
+    Heatmap:
+      type: object
+      required: [screen_name, kind, taps, rage_taps, dead_taps, persons, viewport, elements, points, frame]
+      properties:
+        screen_name:
+          type: string
+        kind:
+          enum: [all, rage, dead]
+        taps:
+          type: integer
+          minimum: 0
+        rage_taps:
+          type: integer
+          minimum: 0
+        dead_taps:
+          type: integer
+          minimum: 0
+        persons:
+          type: integer
+          minimum: 0
+        viewport:
+          description: The most common screen size in dp, or null.
+          oneOf:
+            - type: object
+              required: [width_dp, height_dp]
+              properties:
+                width_dp:
+                  type: number
+                height_dp:
+                  type: number
+            - type: 'null'
+        elements:
+          type: array
+          maxItems: 50
+          items:
+            type: object
+            required: [selector, path_id, target_class, target_text, taps, rage_taps, dead_taps, persons, bounds]
+            properties:
+              selector:
+                type: string
+              path_id:
+                $ref: '#/components/schemas/NullableString'
+              target_class:
+                type: string
+              target_text:
+                $ref: '#/components/schemas/NullableString'
+              taps:
+                type: integer
+                minimum: 0
+              rage_taps:
+                type: integer
+                minimum: 0
+              dead_taps:
+                type: integer
+                minimum: 0
+              persons:
+                type: integer
+                minimum: 0
+              bounds:
+                oneOf:
+                  - $ref: '#/components/schemas/HeatmapBounds'
+                  - type: 'null'
+        points:
+          type: array
+          maxItems: 5000
+          items:
+            type: object
+            required: [x_dp, y_dp, count]
+            properties:
+              x_dp:
+                type: number
+              y_dp:
+                type: number
+              count:
+                type: integer
+                minimum: 1
+        frame:
+          description: The newest replay frame of the screen, or null.
+          oneOf:
+            - type: object
+              required: [session_id, chunk_index, record_index, captured_at, chunk_url]
+              properties:
+                session_id:
+                  type: string
+                  format: uuid
+                chunk_index:
+                  type: integer
+                  minimum: 0
+                record_index:
+                  type: integer
+                  minimum: 0
+                  description: Index of the Frame record inside the chunk.
+                captured_at:
+                  type: string
+                  format: date-time
+                chunk_url:
+                  type: string
+            - type: 'null'
+      examples:
+        - screen_name: Checkout
+          kind: all
+          taps: 3
+          rage_taps: 1
+          dead_taps: 0
+          persons: 2
+          viewport: {width_dp: 411, height_dp: 914}
+          elements:
+            - selector: 'LinearLayout:eq(0) > Button:eq(1)#pay'
+              path_id: pay_button
+              target_class: Button
+              target_text: Pay
+              taps: 3
+              rage_taps: 1
+              dead_taps: 0
+              persons: 2
+              bounds: {x: 16, y: 820, w: 379, h: 56}
+          points:
+            - {x_dp: 202, y_dp: 846, count: 3}
+          frame:
+            session_id: 019bc460-d001-7000-8000-000000000001
+            chunk_index: 4
+            record_index: 17
+            captured_at: '2026-11-28T09:02:00.000Z'
+            chunk_url: /api/v1/projects/22222222-2222-4222-8222-222222222222/replays/019bc460-d001-7000-8000-000000000001/chunks/4
