@@ -484,8 +484,7 @@ func (s clickHouseStore) storeReplay(ctx context.Context, row replayIndexRow) er
 	if err != nil {
 		return fmt.Errorf("encode replay index row: %w", err)
 	}
-	settings := map[string][]string{"async_insert": {"1"}, "wait_for_async_insert": {"1"}}
-	if err := s.client.InsertJSONEachRow(ctx, "path.replay_index", settings, bytes.NewReader(append(body, '\n'))); err != nil {
+	if err := s.client.InsertJSONEachRow(ctx, "path.replay_index", asyncInsertSettings(), bytes.NewReader(append(body, '\n'))); err != nil {
 		return fmt.Errorf("insert path.replay_index row: %w", err)
 	}
 	return nil

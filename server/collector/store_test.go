@@ -2,12 +2,11 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -35,10 +34,9 @@ func (f *fakeInserter) InsertJSONEachRow(_ context.Context, table string, settin
 	return nil
 }
 
-func TestClickHouseStoreInsertsEveryTableWithBatchToken(t *testing.T) {
+func TestClickHouseStoreInsertsEveryTableWithoutDeduplication(t *testing.T) {
 	raw := eventWith(eventID, `"type":"identify","user_id":"u<1>"`, "2026-11-27T23:59:00Z")
 	_, rows, _ := processEvents(batchContext{projectID: testProject, receivedAt: testNow}, []json.RawMessage{json.RawMessage(raw)})
-	rows.batchID = strings.ToUpper(batchID)
 	inserter := &fakeInserter{}
 	if err := (clickHouseStore{client: inserter}).store(context.Background(), rows); err != nil {
 		t.Fatal(err)
@@ -51,14 +49,7 @@ func TestClickHouseStoreInsertsEveryTableWithBatchToken(t *testing.T) {
 		if insert.table != wantTables[index] {
 			t.Fatalf("insert %d into %s, want %s", index, insert.table, wantTables[index])
 		}
-		for key, want := range map[string]string{
-			"async_insert": "1", "wait_for_async_insert": "1", "async_insert_deduplicate": "1",
-			"insert_deduplication_token": testProject + ":" + batchID + ":" + sha256Hex(strings.ToLower(eventID)+"\n"),
-		} {
-			if insert.settings.Get(key) != want {
-				t.Fatalf("%s %s = %q, want %q", insert.table, key, insert.settings.Get(key), want)
-			}
-		}
+		assertNoDeduplication(t, insert.table, insert.settings)
 	}
 	events := inserter.inserts[0].lines
 	if len(events) != 1 || !strings.Contains(events[0], `"user_id":"u<1>"`) || !strings.Contains(events[0], `"element_path_id":null`) {
@@ -81,39 +72,29 @@ func TestClickHouseStoreStopsOnFailureAndSkipsEmptyTables(t *testing.T) {
 	}
 }
 
-func sha256Hex(value string) string {
-	digest := sha256.Sum256([]byte(value))
-	return hex.EncodeToString(digest[:])
+func TestClickHouseStoreInsertsReplayIndexWithoutDeduplication(t *testing.T) {
+	inserter := &fakeInserter{}
+	row := replayIndexRow{ProjectID: testProject, SessionID: replaySessionID, ChunkIndex: 7}
+	if err := (clickHouseStore{client: inserter}).storeReplay(context.Background(), row); err != nil {
+		t.Fatal(err)
+	}
+	if len(inserter.inserts) != 1 || inserter.inserts[0].table != "path.replay_index" || len(inserter.inserts[0].lines) != 1 {
+		t.Fatalf("got inserts %+v, want one path.replay_index row", inserter.inserts)
+	}
+	assertNoDeduplication(t, "path.replay_index", inserter.inserts[0].settings)
 }
 
-func TestDeduplicationTokenCoversTheExactEventSet(t *testing.T) {
-	const (
-		first  = "019bc460-d002-7000-8000-00000000000a"
-		second = "019bc460-d002-7000-8000-00000000000b"
-	)
-	rows := func(ids ...string) []eventRow {
-		events := make([]eventRow, len(ids))
-		for index, id := range ids {
-			events[index] = eventRow{EventID: id}
-		}
-		return events
+// assertNoDeduplication checks that an insert is async, waits for its flush,
+// and turns deduplication off: with it on, ClickHouse 25.8 can drop a whole
+// async flush, other batches included, as a duplicate of one resent batch.
+func assertNoDeduplication(t *testing.T, table string, settings url.Values) {
+	t.Helper()
+	want := url.Values{
+		"async_insert": {"1"}, "wait_for_async_insert": {"1"},
+		"async_insert_deduplicate": {"0"}, "insert_deduplicate": {"0"},
 	}
-	token := deduplicationToken(testProject, batchID, rows(first, second))
-	if want := testProject + ":" + batchID + ":" + sha256Hex(first+"\n"+second+"\n"); token != want {
-		t.Fatalf("token %q, want %q", token, want)
-	}
-	// A retry resends the same events, in any order or letter case.
-	if retry := deduplicationToken(testProject, strings.ToUpper(batchID), rows(strings.ToUpper(second), first)); retry != token {
-		t.Fatalf("retry token %q differs from %q", retry, token)
-	}
-	// A different event set under a reused batch_id must not be dropped.
-	for _, other := range [][]eventRow{rows(first), rows(first, second, "019bc460-d002-7000-8000-00000000000c")} {
-		if deduplicationToken(testProject, batchID, other) == token {
-			t.Fatalf("event set %v reuses the token of a different set", other)
-		}
-	}
-	if deduplicationToken(testProject2, batchID, rows(first, second)) == token {
-		t.Fatal("projects share a token")
+	if !reflect.DeepEqual(settings, want) {
+		t.Fatalf("%s insert settings %v, want exactly %v", table, settings, want)
 	}
 }
 

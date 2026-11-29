@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -116,4 +118,9 @@ func eventWith(id, typeFields, timestamp string) string {
 		`"os":{"name":"Android","version":"16"},"screen":{"width":393.5,"height":852,"density":2.75},`+
 		`"network":{"type":"wifi","carrier":""},"locale":"id-ID","sdk":{"name":"path-android","version":"1.0.0"}}}`,
 		id, typeFields, timestamp, anonymousID, sessionID)
+}
+
+func sha256Hex(value string) string {
+	digest := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(digest[:])
 }

@@ -112,9 +112,9 @@ func (b *batchIngest) ingest(ctx context.Context, projectID string, receivedAt t
 	if len(rows.events) == 0 {
 		return results, nil
 	}
-	rows.batchID = batch.batchID
-	// Finish an insert the client stopped waiting for, so its retry is likely
-	// to find the rows already stored.
+	// Finish an insert the client stopped waiting for, so a disconnect cannot
+	// leave events stored without their identity rows. A retry stores the
+	// events again; readers deduplicate by event_id.
 	storeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
 	defer cancel()
 	err := b.inserts.store(storeCtx, rows)

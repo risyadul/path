@@ -86,7 +86,6 @@ func testRows(t *testing.T) batchRows {
 	if len(rows.events) != 1 {
 		t.Fatal("fixture event was not valid")
 	}
-	rows.batchID = batchID
 	return rows
 }
 

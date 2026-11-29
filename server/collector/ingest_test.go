@@ -59,8 +59,8 @@ func TestBatchMixedResults(t *testing.T) {
 	if len(store.batches) != 1 || len(store.batches[0].events) != 2 {
 		t.Fatalf("stored %+v, want one batch with two events", store.batches)
 	}
-	if store.batches[0].batchID != batchID || store.batches[0].projectID != testProject {
-		t.Fatalf("stored batch %q for project %q", store.batches[0].batchID, store.batches[0].projectID)
+	if store.batches[0].projectID != testProject {
+		t.Fatalf("stored batch for project %q", store.batches[0].projectID)
 	}
 }
 

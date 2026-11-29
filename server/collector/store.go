@@ -2,14 +2,10 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/url"
-	"slices"
-	"strings"
 
 	"github.com/risyadul/path/server/internal/clickhouse"
 )
@@ -34,11 +30,9 @@ type clickHouseStore struct {
 	reader rowReader
 }
 
-// store inserts events first. Storage is at-least-once: the deduplication
-// token drops a retry only when ClickHouse flushes it on its own, so readers
-// deduplicate by (project_id, event_id).
+// store inserts events first. Storage is at-least-once: a resent batch is
+// stored again, and readers deduplicate by (project_id, event_id).
 func (s clickHouseStore) store(ctx context.Context, rows batchRows) error {
-	settings := insertSettings(rows.projectID, rows.batchID, rows.events)
 	inserts := []struct {
 		table string
 		count int
@@ -53,7 +47,7 @@ func (s clickHouseStore) store(ctx context.Context, rows batchRows) error {
 			continue
 		}
 		body := streamRows(insert.write)
-		err := s.client.InsertJSONEachRow(ctx, insert.table, settings, body)
+		err := s.client.InsertJSONEachRow(ctx, insert.table, asyncInsertSettings(), body)
 		// Closing the reader stops the encoder if the insert ended early.
 		body.Close()
 		if err != nil {
@@ -63,32 +57,23 @@ func (s clickHouseStore) store(ctx context.Context, rows batchRows) error {
 	return nil
 }
 
-// insertSettings derives the deduplication token from the batch and its exact
-// event set, so a different batch that reuses a batch_id is never dropped as
-// a duplicate.
-func insertSettings(projectID, batchID string, events []eventRow) url.Values {
+// asyncInsertSettings returns the settings of every collector insert. The
+// insert is acknowledged only after ClickHouse flushed it to a part.
+//
+// Insert deduplication stays off. ClickHouse 25.8 merges concurrent async
+// inserts into one flush and, for a non-replicated MergeTree with a
+// deduplication window (path.events has one), deduplicates the whole flush by
+// the first insert's insert_deduplication_token. A resent batch that led a
+// flush therefore got every other batch in it dropped as a duplicate, after
+// each had been acknowledged. Without a token ClickHouse hashes the whole
+// flushed block, which does not identify a batch either.
+func asyncInsertSettings() url.Values {
 	return url.Values{
-		"async_insert":               {"1"},
-		"wait_for_async_insert":      {"1"},
-		"async_insert_deduplicate":   {"1"},
-		"insert_deduplicate":         {"1"},
-		"insert_deduplication_token": {deduplicationToken(projectID, batchID, events)},
+		"async_insert":             {"1"},
+		"wait_for_async_insert":    {"1"},
+		"async_insert_deduplicate": {"0"},
+		"insert_deduplicate":       {"0"},
 	}
-}
-
-func deduplicationToken(projectID, batchID string, events []eventRow) string {
-	ids := make([]string, len(events))
-	for index, event := range events {
-		ids[index] = strings.ToLower(event.EventID)
-	}
-	slices.Sort(ids)
-	digest := sha256.New()
-	for _, id := range ids {
-		// Event IDs are UUIDs, so a newline cannot occur inside one.
-		io.WriteString(digest, id)
-		io.WriteString(digest, "\n")
-	}
-	return projectID + ":" + strings.ToLower(batchID) + ":" + hex.EncodeToString(digest.Sum(nil))
 }
 
 // streamRows encodes rows while the insert request sends them, so a batch is

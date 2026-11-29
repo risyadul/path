@@ -28,7 +28,7 @@ func (e *InsertError) Error() string {
 }
 
 // InsertJSONEachRow streams newline-delimited JSON rows into table with the
-// given query settings, for example async_insert and insert_deduplication_token.
+// given query settings, for example async_insert and wait_for_async_insert.
 func (c *Client) InsertJSONEachRow(ctx context.Context, table string, settings url.Values, rows io.Reader) error {
 	if !tableName.MatchString(table) {
 		return fmt.Errorf("invalid ClickHouse table name %q", table)

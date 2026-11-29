@@ -31,7 +31,6 @@ type eventResult struct {
 // batchRows collects the rows of every valid event in a batch.
 type batchRows struct {
 	projectID string
-	batchID   string
 	events    []eventRow
 	identityRows
 }
