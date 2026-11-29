@@ -44,11 +44,15 @@ type projectSettings struct {
 	UpdatedAt *string `json:"updated_at"`
 }
 
+// defaultMaxFPS is the replay frame rate of a project that has not chosen one
+// (project_settings.max_fps default, migration 0007).
+const defaultMaxFPS = 5
+
 // defaultSettings matches the column defaults of project_settings and the
 // collector's defaults for a project without a row: replay off.
 func defaultSettings() projectSettings {
 	return projectSettings{
-		Replay: replaySettings{MaxFPS: 1, QualityWifi: "medium", QualityCellular: "low",
+		Replay: replaySettings{MaxFPS: defaultMaxFPS, QualityWifi: "medium", QualityCellular: "low",
 			RetentionDays: defaultRetentionDays},
 		MaskingRules:       json.RawMessage("[]"),
 		BlockedAppVersions: []string{},

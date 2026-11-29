@@ -7,7 +7,7 @@ package enum ReplayQuality: String, Equatable, Sendable {
 package struct ReplayPolicy: Equatable, Sendable {
   package var isEnabled = false
   package var sampleRate = 0.0
-  package var maxFPS = 1
+  package var maxFPS = 5
   package var qualityWifi = ReplayQuality.low
   package var qualityCellular = ReplayQuality.low
   package var isCellularAllowed = false

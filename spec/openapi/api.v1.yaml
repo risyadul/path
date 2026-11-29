@@ -2273,6 +2273,8 @@ components:
               type: integer
               minimum: 1
               maximum: 5
+              default: 5
+              description: Most replay frames captured per second. A project that has not saved settings uses 5.
             quality_wifi:
               $ref: '#/components/schemas/ReplayQuality'
             quality_cellular:
@@ -2325,7 +2327,7 @@ components:
         - replay:
             enabled: true
             sample_rate: 0.1
-            max_fps: 1
+            max_fps: 5
             quality_wifi: medium
             quality_cellular: low
             cellular_allowed: false

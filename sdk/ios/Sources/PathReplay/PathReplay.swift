@@ -21,7 +21,7 @@ public struct PathReplayOptions: Sendable {
 /// config allows cellular, and no kill switch is set. Text, inputs, images and web views are
 /// masked on the device before anything is encoded; secure text entry is always masked.
 ///
-/// Main-thread cost is bounded: at most `max_fps` captures per second (1 by default), only
+/// Main-thread cost is bounded: at most `max_fps` captures per second (5 by default), only
 /// after the screen changed and while the main thread is idle, each within 4 ms and all Path
 /// work within 2% of the main thread. A capture that would not fit is skipped before drawing; one
 /// that overruns anyway stops replay on this device for the current app build for seven days.

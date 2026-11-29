@@ -33,9 +33,12 @@ type projectSettings struct {
 	RetentionDays      int
 }
 
+// defaultMaxFPS matches project_settings.max_fps's column default (migration 0007).
+const defaultMaxFPS = 5
+
 func defaultProjectSettings() projectSettings {
 	return projectSettings{
-		MaxFPS: 1, QualityWifi: "medium", QualityCellular: "low",
+		MaxFPS: defaultMaxFPS, QualityWifi: "medium", QualityCellular: "low",
 		MaskingRules: json.RawMessage("[]"), BlockedAppVersions: []string{}, RetentionDays: defaultRetentionDays,
 	}
 }

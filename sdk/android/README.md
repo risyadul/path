@@ -171,7 +171,7 @@ view.pathUnmask()             // show safe content; pathMask() hides more
   insets of dialogs, so the pixels would not line up with the masks. After replay opt-out or a
   kill switch the draw, layout and scroll listeners are removed.
 - **Capture.** Per root window an `OnDrawListener` only bumps a counter. At most `max_fps` times a
-  second (default 1) the replay thread arms one `MessageQueue.IdleHandler`; on idle it skips when
+  second (default 5) the replay thread arms one `MessageQueue.IdleHandler`; on idle it skips when
   the last frame was slow (FrameMetrics, delivered off the main thread: past its own deadline on
   API 31+, so pipelined frames on 90/120 Hz displays still count as on time; over 1.5 refresh
   intervals before that) or the shared 2% budget is spent, walks the tree once for mask

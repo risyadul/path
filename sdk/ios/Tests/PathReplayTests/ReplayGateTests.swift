@@ -51,7 +51,7 @@ struct ReplayGateTests {
     let decision = ReplayGate.decide(host: Self.host, switches: Self.optedIn)
     let settings = try #require(decision.settings)
     #expect(settings.sessionID == Self.host.sessionID)
-    #expect(settings.maxFPS == 1)
+    #expect(settings.maxFPS == 5)
     #expect(settings.jpegQuality == 0.4)
   }
 

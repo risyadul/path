@@ -72,7 +72,7 @@ func TestConfigEndpoint(t *testing.T) {
 		t.Fatalf("invalid ETag %q", etag)
 	}
 
-	const wantConfig = `{"kill_switch":false,"blocked_app_versions":[],"replay":{"enabled":false,"sample_rate":0,"max_fps":1,"quality_wifi":"medium","quality_cellular":"low","cellular_allowed":false},"masking_rules":[]}`
+	const wantConfig = `{"kill_switch":false,"blocked_app_versions":[],"replay":{"enabled":false,"sample_rate":0,"max_fps":5,"quality_wifi":"medium","quality_cellular":"low","cellular_allowed":false},"masking_rules":[]}`
 	tests := []struct {
 		name        string
 		query       string

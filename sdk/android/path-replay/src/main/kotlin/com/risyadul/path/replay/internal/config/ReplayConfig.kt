@@ -47,7 +47,7 @@ internal class ReplayConfig(
     val rules: MaskingRules,
 ) {
     companion object {
-        const val DEFAULT_FPS = 1
+        const val DEFAULT_FPS = 5
         const val MAX_FPS = 5
 
         val DISABLED =
