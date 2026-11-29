@@ -40,6 +40,12 @@ func newInsertGate(next eventStore, slots int, wait time.Duration, breaker *circ
 }
 
 func (g *insertGate) store(ctx context.Context, rows batchRows) error {
+	return g.run(ctx, func(ctx context.Context) error { return g.next.store(ctx, rows) })
+}
+
+// run executes one ClickHouse insert under the slot limit and circuit
+// breaker. Event batches and replay index rows share both.
+func (g *insertGate) run(ctx context.Context, insert func(context.Context) error) error {
 	admitted, probe := g.breaker.admit()
 	if !admitted {
 		return errCircuitOpen
@@ -63,7 +69,7 @@ func (g *insertGate) store(ctx context.Context, rows batchRows) error {
 	ok := false
 	// Deferred so a panicking insert still returns the probe.
 	defer func() { g.breaker.record(probe, ok) }()
-	err := g.next.store(ctx, rows)
+	err := insert(ctx)
 	ok = err == nil
 	return err
 }

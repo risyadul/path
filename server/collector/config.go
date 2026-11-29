@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/risyadul/path/server/internal/clickhouse"
 	"github.com/risyadul/path/server/internal/postgres"
+	"github.com/risyadul/path/server/internal/s3"
 )
 
 const (
@@ -38,6 +39,7 @@ type config struct {
 	trustedProxy       netip.Addr
 	perIPLimit         int
 	maxInserts         int
+	s3                 s3.Config
 }
 
 func loadConfig(getenv func(string) string) (config, error) {
@@ -92,6 +94,10 @@ func loadConfig(getenv func(string) string) (config, error) {
 	if err != nil {
 		return config{}, err
 	}
+	objectStore, err := s3.LoadConfig(getenv)
+	if err != nil {
+		return config{}, err
+	}
 
 	return config{
 		address:            ":" + port,
@@ -103,6 +109,7 @@ func loadConfig(getenv func(string) string) (config, error) {
 		trustedProxy:       trustedProxy,
 		perIPLimit:         perIPLimit,
 		maxInserts:         maxInserts,
+		s3:                 objectStore,
 	}, nil
 }
 

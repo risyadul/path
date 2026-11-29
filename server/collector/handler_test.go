@@ -37,7 +37,6 @@ func TestEndpoints(t *testing.T) {
 		{"liveness is independent", "GET", "/healthz", unavailable, 200, 0, "ok\n"},
 		{"ready", "GET", "/readyz", nil, 200, 1, "ok\n"},
 		{"ClickHouse unavailable", "GET", "/readyz", unavailable, 503, 1, "not ready\n"},
-		{"replay", "POST", "/v1/replay", nil, 501, 0, "replay ingestion is not implemented\n"},
 		{"wrong method", "GET", "/v1/batch", nil, 405, 0, "Method Not Allowed\n"},
 		{"unknown path", "GET", "/unknown", nil, 404, 0, "404 page not found\n"},
 	}

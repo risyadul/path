@@ -5,7 +5,8 @@
 [Dashboard API OpenAPI 3.1](openapi/api.v1.yaml) defines the session-authenticated API under `/api`.
 Tests validate both documents against the OpenAPI 3.1 meta-schema and the
 dashboard API's component examples against their schemas.
-Replay uploads are reserved for M4.
+Replay uploads use the [protobuf schema](replay/v1/replay.proto) and
+`POST /v1/replay`; see [Upload replay](#upload-replay).
 
 ## Ingest a batch
 
@@ -72,6 +73,22 @@ and offsets in addition to the timestamp's lexical shape.
 Send network route templates or redact IDs, email addresses and tokens from the
 path. Remove queries and fragments. Order autocapture nodes from the target
 outward and set `text` to `null` after the fourth entry.
+
+## Upload replay
+
+Send one gzip-compressed `ReplayChunk` per `POST /v1/replay` with
+`Content-Type: application/x-protobuf` and `Content-Encoding: gzip`. A chunk
+holds at most 1 MiB before compression, 10,000 records and 512 KiB per frame
+image. The collector stores it only while `/v1/config` reports replay enabled
+for the project, the kill switch is off, and the session is sampled by the rule
+in replay.proto. HTTP 200 with `{"status":"accepted"}` means the chunk is
+stored and indexed. HTTP 403 (`replay_disabled`, `replay_not_sampled`) means
+stop uploading replay until a later config fetch enables it. HTTP 400 and 413
+are final for that chunk; 429 and 503 carry `Retry-After`, after which the SDK
+resends the same chunk. Resending a chunk replaces it, so retries are
+idempotent. A chunk that ends more than a minute in the future is shifted to
+end at arrival time; one that starts more than seven days before arrival is
+rejected with `stale_chunk`.
 
 ## Version and compatibility
 

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/risyadul/path/server/internal/clickhouse"
+	"github.com/risyadul/path/server/internal/s3"
 )
 
 func main() {
@@ -45,6 +46,9 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	go keys.refresh(ctx, logger, postgresKeyLoader(cfg.postgres))
 	settings := newSettingsCache()
 	go settings.refresh(ctx, logger, postgresSettingsLoader(cfg.postgres))
+
+	objects := s3.New(cfg.s3, defaultMaxReplayPuts)
+	defer objects.Close()
 	store := clickHouseStore{client: client}
 
 	server := &http.Server{
@@ -55,6 +59,8 @@ func run(ctx context.Context, logger *slog.Logger) error {
 			keys:         keys,
 			store:        store,
 			settings:     settings,
+			objects:      objects,
+			replayIndex:  store,
 			batchBudget:  cfg.batchBudget,
 			trustedProxy: cfg.trustedProxy,
 			perIPLimit:   cfg.perIPLimit,

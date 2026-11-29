@@ -29,6 +29,10 @@ type handlerDeps struct {
 	// settings defaults to a loaded cache where every project uses the
 	// default settings (replay off).
 	settings *settingsCache
+	// objects and replayIndex store replay chunks; without them replay
+	// uploads get 503.
+	objects     objectStore
+	replayIndex replayIndexStore
 }
 
 func newHandler(deps handlerDeps) http.Handler {
@@ -38,18 +42,17 @@ func newHandler(deps handlerDeps) http.Handler {
 	if deps.settings == nil {
 		deps.settings = staticSettings(nil)
 	}
+	batches := newBatchIngest(deps, newBatchBudget(deps.batchBudget))
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		io.WriteString(w, "ok\n")
 	})
 	mux.HandleFunc("GET /readyz", readinessHandler(deps))
-	mux.Handle("POST /v1/batch", newBatchIngest(deps, newBatchBudget(deps.batchBudget)))
-	mux.HandleFunc("POST /v1/replay", func(w http.ResponseWriter, _ *http.Request) {
-		http.Error(w, "replay ingestion is not implemented", http.StatusNotImplemented)
-	})
+	mux.Handle("POST /v1/batch", batches)
+	mux.Handle("POST /v1/replay", newReplayIngest(deps, batches))
 	mux.HandleFunc("GET /v1/config", configHandler(deps.keys, deps.settings))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Body != nil && r.Body != http.NoBody && (r.Method != http.MethodPost || r.URL.Path != "/v1/batch") {
+		if r.Body != nil && r.Body != http.NoBody && (r.Method != http.MethodPost || (r.URL.Path != "/v1/batch" && r.URL.Path != "/v1/replay")) {
 			rejectUnreadBody(w)
 		}
 		mux.ServeHTTP(w, r)
@@ -70,6 +73,30 @@ func readinessHandler(deps handlerDeps) http.HandlerFunc {
 			return
 		}
 		io.WriteString(w, "ok\n")
+	}
+}
+
+// newReplayIngest shares the batch handler's byte budget, per-client
+// admission and ClickHouse insert gate, so replay uploads and batches compete
+// for the same memory and insert slots.
+func newReplayIngest(deps handlerDeps, batches *batchIngest) *replayIngest {
+	index := deps.replayIndex
+	if index == nil {
+		index, _ = deps.store.(replayIndexStore)
+	}
+	return &replayIngest{
+		logger:       deps.logger,
+		keys:         deps.keys,
+		settings:     deps.settings,
+		objects:      deps.objects,
+		index:        index,
+		inserts:      batches.inserts,
+		puts:         make(chan struct{}, defaultMaxReplayPuts),
+		putBreaker:   newCircuitBreaker(deps.now, breakerThreshold, breakerCooldown),
+		now:          deps.now,
+		budget:       batches.budget,
+		clients:      batches.clients,
+		trustedProxy: deps.trustedProxy,
 	}
 }
 

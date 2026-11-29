@@ -115,9 +115,12 @@ paths:
       operationId: getConfig
       summary: Read the project configuration
       description: |
-        The collector omits or rewrites masking rules that the requested SDK
-        name and version do not support while preserving masking for sensitive
-        elements. The project, app_version, sdk_name, and sdk_version form the
+        The response carries the project's settings, which owners and admins
+        edit in the dashboard; changes reach the collector within about 30
+        seconds. Until settings load, and for a project without settings,
+        replay is off. The collector omits or rewrites masking rules that the
+        requested SDK name and version do not support while preserving masking
+        for sensitive elements. The project, app_version, sdk_name, and sdk_version form the
         cache key. ETags and conditional requests are scoped to this key.
 
         SDKs ignore unknown response fields, including fields in `replay`, and
@@ -196,14 +199,131 @@ paths:
   /v1/replay:
     post:
       operationId: uploadReplay
-      summary: Reserved for session replay uploads in M4
+      summary: Upload one session replay chunk
+      description: |
+        The body is one `ReplayChunk` from
+        [replay.proto](../replay/v1/replay.proto), gzip-compressed. It may hold
+        at most 1 MiB (1,048,576 bytes) before compression and expand to at
+        most the greater of 64 KiB or 50 times its wire size. The chunk needs
+        `schema_version` 1, a UUIDv7 `session_id`, a UUID `anonymous_id`,
+        `chunk_index` of at most 1,000,000, at most 10,000 records, frame
+        images of at most 512 KiB, and record times inside
+        `[started_at_ms, ended_at_ms]` (one second of slack). A frame with an
+        empty image must use `IMAGE_FORMAT_UNSPECIFIED` (a secure window);
+        a frame with an image must name its format. Unknown fields are
+        ignored.
+
+        The collector stores a chunk only while the project has replay enabled,
+        its kill switch is off and the session falls inside `sample_rate`
+        using the rule in replay.proto. A chunk that ends more than one
+        minute in the future is shifted so it ends at arrival time. A chunk
+        that starts more than seven days before arrival is rejected.
+
+        `(project, session_id, chunk_index)` identifies a chunk; resending it
+        replaces the stored object, so retries are idempotent. Uploads share
+        the batch endpoint's in-flight byte budget and per-client admission.
       security:
         - WriteKey: []
+      parameters:
+        - name: Content-Encoding
+          in: header
+          required: true
+          schema:
+            type: string
+            enum: [gzip]
+      requestBody:
+        required: true
+        content:
+          application/x-protobuf:
+            schema:
+              type: string
+              format: binary
       responses:
+        '200':
+          description: The chunk is stored and indexed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    const: accepted
+        '400':
+          description: |
+            The body is not valid gzip (`invalid_body`), the chunk does not
+            decode or breaks the rules above (`invalid_replay`), or it started
+            more than seven days ago (`stale_chunk`). Do not resend it.
+          content:
+            application/json:
+              schema:
+                $ref: ../schema/v1/error-response.json
         '401':
           description: Missing or invalid project write key.
-        '501':
-          description: Replay upload is reserved for M4.
+          content:
+            application/json:
+              schema:
+                $ref: ../schema/v1/error-response.json
+        '403':
+          description: |
+            Replay is off for the project or its kill switch is on
+            (`replay_disabled`), or the session is outside the sample
+            (`replay_not_sampled`). Stop uploading replay until the next
+            config fetch says otherwise.
+          content:
+            application/json:
+              schema:
+                $ref: ../schema/v1/error-response.json
+        '411':
+          description: The request has no Content-Length.
+          content:
+            application/json:
+              schema:
+                $ref: ../schema/v1/error-response.json
+        '413':
+          description: |
+            The chunk exceeds 1 MiB uncompressed or its wire size limit
+            (`chunk_too_large`), or its gzip body exceeds the expansion ratio
+            limit (`compression_ratio_exceeded`).
+          content:
+            application/json:
+              schema:
+                $ref: ../schema/v1/error-response.json
+        '415':
+          description: "The body is not `application/x-protobuf` with `Content-Encoding: gzip`."
+          content:
+            application/json:
+              schema:
+                $ref: ../schema/v1/error-response.json
+        '429':
+          description: Transient contention for the in-flight byte budget or per-client admission. Retry after Retry-After.
+          headers:
+            Retry-After:
+              required: true
+              description: Delay in seconds before retrying the chunk.
+              schema:
+                type: integer
+                minimum: 0
+          content:
+            application/json:
+              schema:
+                $ref: ../schema/v1/error-response.json
+        '503':
+          description: >-
+            Write keys or project settings are not loaded, or object storage or
+            the replay index is failing or busy. Nothing was indexed; resend the
+            same chunk after Retry-After.
+          headers:
+            Retry-After:
+              required: true
+              description: Delay in seconds before retrying the chunk.
+              schema:
+                type: integer
+                minimum: 0
+          content:
+            application/json:
+              schema:
+                $ref: ../schema/v1/error-response.json
 components:
   securitySchemes:
     WriteKey:
