@@ -1,3 +1,9 @@
 .omc/
 .DS_Store
 .env
+
+# Go build outputs
+/server/api/api
+/server/collector/collector
+/server/migrate/migrate
+/server/parity/parity
