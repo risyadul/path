@@ -25,6 +25,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import androidx.compose.ui.platform.AndroidComposeView as FakeComposeView
 import com.risyadul.path.autocapture.R as AutocaptureR
 
 @RunWith(RobolectricTestRunner::class)
@@ -163,6 +164,27 @@ class MaskCollectorTest {
         val bottom = rect[3]
         // The turned card reaches outside its 100 px row; one block covers it and its children.
         assertTrue("rotated bounds: $rects", left < 200 && right > 200 && top < 0 && bottom > ROW)
+    }
+
+    @Test
+    fun `an inherited unmask never reveals opaque content`() {
+        // WebView shares this path (its kind is opaque) but Robolectric's WebView never lays out.
+        val root = column(SurfaceView(context), TextureView(context), FakeComposeView(context)).apply { pathUnmask() }
+        assertEquals(listOf(row(0), row(1), row(2)), collect(root))
+    }
+
+    @Test
+    fun `an unmask on the opaque view itself reveals it`() {
+        val surface = SurfaceView(context).apply { pathUnmask() }
+        val compose = FakeComposeView(context).apply { pathUnmask() }
+        assertEquals(listOf(row(1)), collect(column(surface, TextureView(context), compose)))
+    }
+
+    @Test
+    fun `an inherited unmask from a rule never reveals opaque content`() {
+        val root = column(SurfaceView(context), text())
+        val rules = MaskingRules.parse(JSONArray("""[{"match":{"selector":"[root]"},"action":"unmask"}]"""))
+        assertEquals(listOf(row(0)), collect(root, rules))
     }
 
     @Test

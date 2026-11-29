@@ -72,8 +72,9 @@ internal class MaskTags(
  * Walks a root view once (O(n), no allocation per view after warm-up) and collects the window
  * rectangles to paint over: text, inputs, images, WebView/SurfaceView/TextureView/Compose roots,
  * views marked `path:mask` and views matched by mask rules. A view's own decision (tag or rule)
- * beats its parent's; mask beats unmask on the same view; inputs are unmasked only by a decision
- * on the input itself and password inputs never. Rotated or scaled views mask their whole
+ * beats its parent's; mask beats unmask on the same view; inputs and opaque views (WebView,
+ * SurfaceView, TextureView, Compose roots) are unmasked only by a decision on that view itself,
+ * never by an inherited one, and password inputs never. Rotated or scaled views mask their whole
  * transformed bounds. Gives up when [collect]'s deadline passes so the capture can be skipped.
  */
 @MainThread
@@ -242,7 +243,8 @@ internal class MaskCollector(
             KIND_EDIT -> isPassword(view as TextView) || own != DECISION_UNMASK
             KIND_TEXT -> isTextMasked(view as TextView, effective)
             KIND_IMAGE -> (view as ImageView).drawable != null && effective != DECISION_UNMASK
-            KIND_OPAQUE -> effective != DECISION_UNMASK
+            // Opaque content (WebView, Compose root, video) is shown only by an unmask on the view itself.
+            KIND_OPAQUE -> own != DECISION_UNMASK
             KIND_GROUP -> own == DECISION_MASK && (view as ViewGroup).childCount == 0
             else -> effective == DECISION_MASK
         }
