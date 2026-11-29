@@ -8,6 +8,7 @@ import androidx.annotation.MainThread
 import androidx.annotation.RequiresApi
 import com.risyadul.path.internal.KillSwitch
 import java.util.WeakHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Watches frame durations with FrameMetrics, delivered on the replay thread (never main), and
@@ -31,8 +32,7 @@ internal class FrameMonitor(
     @Volatile
     private var captureStartNanos = Long.MAX_VALUE
 
-    @Volatile
-    private var captureEndNanos = Long.MIN_VALUE
+    private val captureEndNanos = AtomicLong(Long.MIN_VALUE)
 
     @Volatile
     private var lastStruckCapture = Long.MIN_VALUE
@@ -40,13 +40,15 @@ internal class FrameMonitor(
     /** True when the most recent frame, finished within the last second, missed its deadline. */
     fun isLastFrameSlow(): Boolean = isLastFrameSlowFlag && nanoTime() - lastFrameEndNanos < RECENT_NANOS
 
-    /** Main thread: the capture's main-thread interval, for jank attribution. */
-    fun markCapture(
-        startNanos: Long,
-        endNanos: Long,
-    ) {
+    /** Main thread, as a capture starts: frames from here on are attributed to it. */
+    fun markCapture(startNanos: Long) {
+        captureEndNanos.set(startNanos)
         captureStartNanos = startNanos
-        captureEndNanos = endNanos
+    }
+
+    /** Extends the capture's interval to [endNanos]: the walk's end, then the end of the readback. */
+    fun extendCapture(endNanos: Long) {
+        captureEndNanos.accumulateAndGet(endNanos, ::maxOf)
     }
 
     @MainThread
@@ -89,7 +91,7 @@ internal class FrameMonitor(
         isLastFrameSlowFlag = total > intervalNanos * SLOW_FACTOR / FACTOR_DIVISOR
         lastFrameEndNanos = end
         val captureStart = captureStartNanos
-        val overlaps = start <= captureEndNanos + intervalNanos && end >= captureStart
+        val overlaps = start <= captureEndNanos.get() + intervalNanos && end >= captureStart
         if (overlaps && total > intervalNanos * JANK_FACTOR && lastStruckCapture != captureStart) {
             lastStruckCapture = captureStart
             onCaptureJank()

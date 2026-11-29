@@ -3,6 +3,7 @@ package com.risyadul.path.replay.internal.capture
 import android.app.Activity
 import android.app.Application
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -10,7 +11,6 @@ import android.os.Looper
 import android.os.MessageQueue
 import android.os.SystemClock
 import android.view.MotionEvent
-import android.view.PixelCopy
 import android.view.View
 import android.view.ViewTreeObserver
 import android.view.Window
@@ -28,53 +28,26 @@ import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 import kotlin.math.roundToInt
 
-/** Copies a window's pixels into a bitmap asynchronously. */
-internal fun interface PixelCopier {
-    /** Returns false when the request could not be made; [onDone] then never runs. */
-    fun copy(
-        window: Window,
-        bitmap: Bitmap,
-        onDone: (isSuccess: Boolean) -> Unit,
-    ): Boolean
-}
-
-/** API 34+ only: earlier releases copy the surface synchronously on the calling thread. */
-@RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
-internal class PlatformPixelCopier(
-    private val handler: Handler,
-) : PixelCopier {
-    override fun copy(
-        window: Window,
-        bitmap: Bitmap,
-        onDone: (isSuccess: Boolean) -> Unit,
-    ): Boolean =
-        try {
-            PixelCopy.request(window, bitmap, { result -> onDone(result == PixelCopy.SUCCESS) }, handler)
-            true
-        } catch (_: IllegalArgumentException) {
-            // The window has no surface yet (or any more).
-            false
-        }
-}
-
 /**
  * Main-thread half of replay. Per root window it registers draw/layout/scroll listeners that only
  * bump counters in [CaptureGate], and only while the controller says replay could record: they are
  * removed after replay opt-out and, on their next call, once the kill switch has tripped. When the
  * replay thread arms a capture it adds one [MessageQueue.IdleHandler]; on idle it checks the last
  * frame and the shared main-thread budget, walks the tree once for mask rectangles
- * (≤ [MAX_CAPTURE_NANOS], aborting and skipping past it) and requests a [PixelCopy] delivered on
- * the replay thread. FLAG_SECURE windows are never copied.
+ * (≤ [MAX_CAPTURE_NANOS], aborting and skipping past it) and requests a PixelCopy through
+ * [copier], delivered on the replay thread. FLAG_SECURE windows are never copied. Windows whose
+ * surface is about to go (Activity paused, decor detached) are marked in [surfaceGuard] first.
  * Touches come from autocapture's Window.Callback hook, MOVE coalesced to 10 Hz; touches on
  * FLAG_SECURE windows are dropped so a PIN pad cannot be rebuilt from the trail.
  */
 @MainThread
-@RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+@RequiresApi(Build.VERSION_CODES.P)
 @Suppress("TooManyFunctions", "LongParameterList")
 internal class ReplayRecorder(
     private val controller: ReplayController,
     private val collector: MaskCollector,
     private val copier: PixelCopier,
+    private val surfaceGuard: SurfaceGuard,
     private val frameMonitor: FrameMonitor?,
     private val pathIdTagKey: Int?,
     private val budget: MainThreadBudget = MainThreadBudget.shared,
@@ -86,7 +59,10 @@ internal class ReplayRecorder(
     RecorderHooks {
     private val gate = controller.gate
     private val windows = WeakHashMap<Window, Boolean>()
-    private val decors = WeakHashMap<View, Boolean>()
+
+    // Weak values: an observer holds app listeners that can reach the decor (the key) and its Activity.
+    private val decors = WeakHashMap<View, WeakReference<ViewTreeObserver>>()
+    private val watchedDecors = WeakHashMap<View, View.OnAttachStateChangeListener>()
     private var resumed: WeakReference<Window>? = null
     private var started = 0
     private var isIdleArmed = false
@@ -155,20 +131,72 @@ internal class ReplayRecorder(
 
     fun track(window: Window) {
         windows[window] = true
-        val decor = window.peekDecorView()
-        if (isListening && decor != null && decors.put(decor, true) == null) attach(window, decor)
+        val decor = window.peekDecorView() ?: return
+        watch(window, decor)
+        // Not yet attached (an Activity resumes before its window is added): the listeners would
+        // land on the decor's floating observer, merged into the real one on attach, where
+        // onViewAttachedToWindow adds them. Attach there instead, once.
+        if (isListening && decor.isAttachedToWindow) attach(window, decor)
     }
 
+    /**
+     * Puts the listeners exactly once on the decor's current observer: a window shown again gets
+     * a new observer, and adding twice would leave a copy behind after [detachListeners]. Never
+     * called inside a draw dispatch (removing a draw listener there throws).
+     */
     private fun attach(
         window: Window,
         decor: View,
     ) {
         val observer = decor.viewTreeObserver
+        decors[decor]?.get()?.takeIf { it !== observer }?.let(::removeListeners)
+        removeListeners(observer)
         observer.addOnDrawListener(drawListener)
         observer.addOnGlobalLayoutListener(layoutListener)
         observer.addOnScrollChangedListener(scrollListener)
+        decors[decor] = WeakReference(observer)
         if (controller.isActive) frameMonitor?.attach(window)
         gate.onGeometryChanged()
+    }
+
+    private fun removeListeners(observer: ViewTreeObserver) {
+        // A dead observer was replaced on attach and took its listeners with it.
+        if (!observer.isAlive) return
+        observer.removeOnDrawListener(drawListener)
+        observer.removeOnGlobalLayoutListener(layoutListener)
+        observer.removeOnScrollChangedListener(scrollListener)
+    }
+
+    /**
+     * Follows the decor's attachment for as long as it lives, listening or not. Detach comes
+     * before the platform destroys the surface, so no copy may start for that window any more.
+     * Attach again (a dialog shown again) moves the listeners to the new observer; otherwise its
+     * draws would go uncounted and a frame drawn after the walk would pass as fresh.
+     */
+    private fun watch(
+        window: Window,
+        decor: View,
+    ) {
+        if (watchedDecors.containsKey(decor)) return
+        val target = WeakReference(window)
+        val listener =
+            object : View.OnAttachStateChangeListener {
+                // Not guarded: it must also run after the kill switch has tripped.
+                override fun onViewDetachedFromWindow(view: View) {
+                    target.get()?.let(surfaceGuard::markClosing)
+                }
+
+                override fun onViewAttachedToWindow(view: View) {
+                    KillSwitch.guard {
+                        val current = target.get() ?: return@guard
+                        surfaceGuard.markOpen(current)
+                        if (isListening) attach(current, view)
+                    }
+                }
+            }
+        decor.addOnAttachStateChangeListener(listener)
+        watchedDecors[decor] = listener
+        if (!decor.isAttachedToWindow) surfaceGuard.markClosing(window)
     }
 
     /** A counter bump; once the kill switch has tripped, guarded calls stop, so the listeners detach. */
@@ -193,14 +221,7 @@ internal class ReplayRecorder(
 
     private fun detachListeners() {
         isListening = false
-        for (decor in decors.keys) {
-            val observer = decor.viewTreeObserver
-            // A dead observer was replaced on attach and took its listeners with it.
-            if (!observer.isAlive) continue
-            observer.removeOnDrawListener(drawListener)
-            observer.removeOnGlobalLayoutListener(layoutListener)
-            observer.removeOnScrollChangedListener(scrollListener)
-        }
+        for (observer in decors.values) observer.get()?.let(::removeListeners)
         decors.clear()
         frameMonitor?.detachAll()
     }
@@ -288,6 +309,24 @@ internal class ReplayRecorder(
         walkAndCopy(window, decor, density, viewport, now)
     }
 
+    /**
+     * False when the masks could not describe what a copy would show: the window was shown again
+     * without its attach callback reaching us (its draws were not counted; listeners move now), or
+     * it has changes not drawn yet.
+     */
+    private fun isReadyToWalk(
+        window: Window,
+        decor: View,
+    ): Boolean {
+        if (isListening && decors[decor]?.get() !== decor.viewTreeObserver) {
+            attach(window, decor)
+            return false
+        }
+        val isDrawn = !decor.isDirty && !decor.isLayoutRequested
+        if (!isDrawn) controller.stats.skippedPendingDraw.incrementAndGet()
+        return isDrawn
+    }
+
     private fun isSecure(window: Window): Boolean =
         window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0
 
@@ -300,9 +339,20 @@ internal class ReplayRecorder(
         viewport: ReplayRecord.Viewport,
         now: Long,
     ) {
+        if (copier.isRequestedOffMain && surfaceGuard.isClosing(window)) {
+            // API 28–33, paused (say, under a permission dialog): its surface may go away; skip.
+            controller.stats.skippedClosingWindow.incrementAndGet()
+            gate.finish(now)
+            return
+        }
+        if (!isReadyToWalk(window, decor)) {
+            gate.abandon(now)
+            return
+        }
         val snapshot = gate.beginWalk()
         val atMs = wallClock()
         val start = nanoTime()
+        frameMonitor?.markCapture(start)
         var isComplete = false
         var isRequested = false
         val report =
@@ -314,7 +364,7 @@ internal class ReplayRecorder(
             }
         val end = nanoTime()
         controller.stats.recordMainThreadNanos(if (report.isMeasured) report.elapsedNanos else end - start)
-        frameMonitor?.markCapture(start, end)
+        frameMonitor?.extendCapture(end)
         if (!isComplete || report.isCallBudgetExceeded) {
             controller.stats.capturesOverBudget.incrementAndGet()
             controller.protection.onCaptureOverBudget()
@@ -337,25 +387,36 @@ internal class ReplayRecorder(
         val height = (decor.height * scale).roundToInt().coerceAtLeast(1)
         val bitmap = bitmapOf(width, height)
         val frame = CopiedFrame(atMs, bitmap, rects.copy(), scale, density, quality.webpQuality)
-        return copier.copy(window, bitmap) { isSuccess ->
-            KillSwitch.guard {
-                val finishedAt = SystemClock.uptimeMillis()
-                when {
-                    !isSuccess -> {
-                        controller.stats.captureFailures.incrementAndGet()
-                        gate.abandon(finishedAt)
-                    }
-                    !gate.isFresh(snapshot) -> {
-                        controller.stats.framesStale.incrementAndGet()
-                        gate.finish(finishedAt)
-                    }
-                    else -> {
-                        controller.onCopied(frame, viewport)
-                        gate.finish(finishedAt)
+        val source = Rect(0, 0, decor.width, decor.height)
+        val isRequested =
+            copier.copy(
+                window,
+                source,
+                bitmap,
+                isWanted = { gate.isFresh(snapshot) },
+                // Below API 34 the readback ends here, on the RenderThread's time: jank until then counts.
+                onRequested = { frameMonitor?.extendCapture(nanoTime()) },
+            ) { isSuccess ->
+                KillSwitch.guard {
+                    val finishedAt = SystemClock.uptimeMillis()
+                    when {
+                        !gate.isFresh(snapshot) -> {
+                            controller.stats.framesStale.incrementAndGet()
+                            gate.finish(finishedAt)
+                        }
+                        !isSuccess -> {
+                            controller.stats.captureFailures.incrementAndGet()
+                            gate.abandon(finishedAt)
+                        }
+                        else -> {
+                            controller.onCopied(frame, viewport)
+                            gate.finish(finishedAt)
+                        }
                     }
                 }
             }
-        }
+        if (!isRequested) controller.stats.captureFailures.incrementAndGet()
+        return isRequested
     }
 
     /** One pooled bitmap: a single capture is in flight at a time, so main and replay never share it. */
@@ -399,10 +460,22 @@ internal class ReplayRecorder(
             val window = activity.window ?: return@guard
             resumed = WeakReference(window)
             track(window)
+            windowsOf(activity).forEach(surfaceGuard::markOpen)
         }
     }
 
-    override fun onActivityPaused(activity: Activity) = Unit
+    /** Before the stop that releases the window's surface: no copy may start for it from here on. */
+    override fun onActivityPaused(activity: Activity) {
+        // Not guarded: it must also run after the kill switch has tripped.
+        windowsOf(activity).forEach(surfaceGuard::markClosing)
+    }
+
+    /** The Activity's window and the tracked windows on its token (its dialogs), whose surfaces go with it. */
+    private fun windowsOf(activity: Activity): List<Window> {
+        val own = activity.window ?: return emptyList()
+        val token = own.attributes.token ?: return listOf(own)
+        return listOf(own) + windows.keys.filter { it !== own && it.attributes.token === token }
+    }
 
     override fun onActivityStopped(activity: Activity) {
         KillSwitch.guard {

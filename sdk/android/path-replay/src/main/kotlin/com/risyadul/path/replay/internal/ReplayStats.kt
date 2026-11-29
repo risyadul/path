@@ -14,6 +14,8 @@ internal class ReplayStats {
     val skippedBudget = AtomicLong()
     val capturesOverBudget = AtomicLong()
     val captureFailures = AtomicLong()
+    val skippedPendingDraw = AtomicLong()
+    val skippedClosingWindow = AtomicLong()
     val securePlaceholders = AtomicLong()
     val maskingRuleFallback = AtomicLong()
     val sessionsDisabled = AtomicLong()
@@ -45,6 +47,8 @@ internal class ReplayStats {
             "skipped_budget" to skippedBudget.get(),
             "captures_over_budget" to capturesOverBudget.get(),
             "capture_failures" to captureFailures.get(),
+            "skipped_pending_draw" to skippedPendingDraw.get(),
+            "skipped_closing_window" to skippedClosingWindow.get(),
             "secure_placeholders" to securePlaceholders.get(),
             "masking_rule_fallback" to maskingRuleFallback.get(),
             "sessions_disabled" to sessionsDisabled.get(),

@@ -17,6 +17,7 @@ import com.risyadul.path.replay.internal.capture.MaskCollector
 import com.risyadul.path.replay.internal.capture.MaskTags
 import com.risyadul.path.replay.internal.capture.PlatformPixelCopier
 import com.risyadul.path.replay.internal.capture.ReplayRecorder
+import com.risyadul.path.replay.internal.capture.SurfaceGuard
 import com.risyadul.path.replay.internal.net.UrlConnectionReplayTransport
 import java.io.File
 import java.util.concurrent.ScheduledThreadPoolExecutor
@@ -30,9 +31,11 @@ import com.risyadul.path.autocapture.R as AutocaptureR
  * for dialog windows and touches). Replay records only when all of these hold: the user gave
  * replay consent ([optIn], separate from analytics consent, default off, persisted), analytics is
  * recording, remote config enables replay and samples this session, the network rule allows it
- * (Wi-Fi unless cellular is allowed) and the kill switch is off. Replay needs API 34+: before
- * that PixelCopy reads the pixels back on the calling (main) thread, so [install] does nothing on
- * API 23–33 and [stats] reports `unsupported_api`.
+ * (Wi-Fi unless cellular is allowed) and the kill switch is off. Replay needs API 28+: on API 23–27
+ * [install] does nothing and [stats] reports `unsupported_api` (before API 28 a window PixelCopy
+ * includes the surface insets of dialogs, so pixels would not line up with the masks). On API
+ * 28–33 PixelCopy reads pixels back on the calling thread, so the copy is requested from the
+ * replay thread there.
  *
  * Main-thread cost: draw listeners only bump a counter; a capture runs only when the window
  * changed and the main thread is idle, at most `max_fps` times a second, skips when the last frame
@@ -86,11 +89,13 @@ public object PathReplay {
                     transport = UrlConnectionReplayTransport(),
                 )
             val monitor = FrameMonitor(handler, created.protection::onCaptureJank)
+            val surfaceGuard = SurfaceGuard()
             val recorder =
                 ReplayRecorder(
                     controller = created,
                     collector = MaskCollector(MaskTags(AutocaptureR.id.path_mask, R.id.path_unmask)),
-                    copier = PlatformPixelCopier(handler),
+                    copier = PlatformPixelCopier(handler, surfaceGuard),
+                    surfaceGuard = surfaceGuard,
                     frameMonitor = monitor,
                     pathIdTagKey = AutocaptureR.id.path_element_id,
                 )
@@ -133,8 +138,8 @@ public object PathReplay {
         }
     }
 
-    /** PixelCopy.request(Window) is asynchronous from API 34; before it, readback blocks the main thread. */
-    private const val MIN_API = Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+    /** Window PixelCopy that crops surface insets; below API 34 the copy is requested off main. */
+    private const val MIN_API = Build.VERSION_CODES.P
     private const val UNSUPPORTED_API = "unsupported_api"
     private const val THREAD_NAME = "path-replay"
     private const val UPLOAD_THREAD_NAME = "path-replay-upload"

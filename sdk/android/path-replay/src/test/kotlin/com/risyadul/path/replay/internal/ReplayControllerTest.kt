@@ -1,11 +1,15 @@
 package com.risyadul.path.replay.internal
 
 import android.app.Activity
+import android.app.Dialog
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.view.View
 import android.view.Window
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -18,6 +22,7 @@ import com.risyadul.path.replay.internal.capture.MaskCollector
 import com.risyadul.path.replay.internal.capture.MaskTags
 import com.risyadul.path.replay.internal.capture.PixelCopier
 import com.risyadul.path.replay.internal.capture.ReplayRecorder
+import com.risyadul.path.replay.internal.capture.SurfaceGuard
 import com.risyadul.path.replay.internal.net.ReplayResponse
 import com.risyadul.path.replay.internal.net.ReplayTarget
 import com.risyadul.path.replay.internal.wire.ImageFormat
@@ -300,15 +305,21 @@ class ReplayControllerTest {
 
     private class RecordingCopier(
         private val fill: Int,
+        override val isRequestedOffMain: Boolean = false,
     ) : PixelCopier {
         var calls = 0
         var last: Bitmap? = null
 
         override fun copy(
             window: Window,
+            source: Rect,
             bitmap: Bitmap,
+            isWanted: () -> Boolean,
+            onRequested: () -> Unit,
             onDone: (isSuccess: Boolean) -> Unit,
         ): Boolean {
+            if (!isWanted()) return false
+            onRequested()
             calls++
             last = bitmap
             bitmap.eraseColor(fill)
@@ -320,16 +331,32 @@ class ReplayControllerTest {
     private fun recorder(
         controller: ReplayController,
         copier: PixelCopier,
+        surfaceGuard: SurfaceGuard = SurfaceGuard(),
     ) = ReplayRecorder(
         controller = controller,
         // A frozen clock: a cold JVM must not push the walk past its 4 ms deadline.
         collector = MaskCollector(MaskTags(AutocaptureR.id.path_mask, R.id.path_unmask)) { 0L },
         copier = copier,
+        surfaceGuard = surfaceGuard,
         frameMonitor = null,
         pathIdTagKey = AutocaptureR.id.path_element_id,
         budget = MainThreadBudget(maxWindowPercent = 100.0),
         nanoTime = { 0L },
     )
+
+    /** Robolectric never draws: draw once so the window has no pending changes, as after a real frame. */
+    private fun drawn(activity: Activity) {
+        val decor = activity.window.decorView
+        decor.draw(
+            Canvas(
+                Bitmap.createBitmap(
+                    decor.width.coerceAtLeast(1),
+                    decor.height.coerceAtLeast(1),
+                    Bitmap.Config.ARGB_8888,
+                ),
+            ),
+        )
+    }
 
     private fun activityWithText(): Activity {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
@@ -338,6 +365,7 @@ class ReplayControllerTest {
         root.addView(label, FrameLayout.LayoutParams(300, 100, Gravity.TOP or Gravity.START))
         activity.setContentView(root)
         idle()
+        drawn(activity)
         return activity
     }
 
@@ -370,6 +398,72 @@ class ReplayControllerTest {
         val firstFrame = records.indexOfFirst { it.has(2) }
         assertTrue("viewport precedes the frame", records.indexOfFirst { it.has(6) } in 0 until firstFrame)
         assertTrue(bitmap.width <= 360)
+    }
+
+    @Test
+    fun `a window with changes not drawn yet is not walked and stays dirty`() {
+        val controller = active()
+        val activity = activityWithText()
+        val copier = RecordingCopier(Color.WHITE)
+        val recorder = recorder(controller, copier)
+        recorder.onActivityResumed(activity)
+        recorder.capture()
+        idle()
+        assertEquals(1, copier.calls)
+
+        activity.findViewById<View>(android.R.id.content).invalidate()
+        recorder.capture()
+        idle()
+        assertEquals("pending changes are not walked", 1, copier.calls)
+        assertTrue(controller.gate.isDirty)
+
+        drawn(activity)
+        recorder.capture()
+        idle()
+        assertEquals(2, copier.calls)
+    }
+
+    @Test
+    fun `a paused activity's window is closed to copies until it resumes`() {
+        val controller = active()
+        val activity = activityWithText()
+        val guard = SurfaceGuard()
+        val recorder = recorder(controller, RecordingCopier(Color.WHITE), guard)
+        val dialog = Dialog(activity).apply { setContentView(TextView(activity)) }
+        dialog.show()
+        idle()
+        val dialogWindow = checkNotNull(dialog.window)
+        recorder.onActivityResumed(activity)
+        recorder.track(dialogWindow)
+        assertFalse(guard.isClosing(activity.window))
+        assertFalse(guard.isClosing(dialogWindow))
+
+        recorder.onActivityPaused(activity)
+        assertTrue(guard.isClosing(activity.window))
+        assertTrue("its dialogs go with it", guard.isClosing(dialogWindow))
+
+        recorder.onActivityResumed(activity)
+        assertFalse(guard.isClosing(activity.window))
+        assertFalse(guard.isClosing(dialogWindow))
+        dialog.dismiss()
+    }
+
+    @Test
+    fun `a paused window is skipped only when the copy leaves the main thread`() {
+        for (isOffMain in listOf(true, false)) {
+            val controller = active()
+            val activity = activityWithText()
+            val copier = RecordingCopier(Color.WHITE, isRequestedOffMain = isOffMain)
+            val recorder = recorder(controller, copier)
+            recorder.onActivityResumed(activity)
+            recorder.onActivityPaused(activity)
+
+            recorder.capture()
+            idle()
+
+            assertEquals("off main = $isOffMain", if (isOffMain) 0 else 1, copier.calls)
+            assertEquals(if (isOffMain) 1L else 0L, controller.stats.skippedClosingWindow.get())
+        }
     }
 
     @Test
