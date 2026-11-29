@@ -139,6 +139,31 @@ func defaultConfigFor(projectID string) projectConfig {
 	return projectConfig{settings: defaultConfig.settings, body: defaultConfig.body, etag: configETag(projectID, defaultConfig.body)}
 }
 
+// renderFallbackConfig serves a row that failed validation. Each step swaps
+// one more part for its safe default, in order: replay (off), masking rules,
+// blocked app versions. The kill switch is a plain boolean and always kept,
+// so a bad masking rule can neither weaken masking nor lift a kill switch.
+func renderFallbackConfig(projectID string, s projectSettings) projectConfig {
+	defaults := defaultProjectSettings()
+	safe := s
+	steps := []func(){
+		func() {
+			safe.ReplayEnabled, safe.SampleRate, safe.MaxFPS = false, defaults.SampleRate, defaults.MaxFPS
+			safe.QualityWifi, safe.QualityCellular, safe.CellularAllowed = defaults.QualityWifi, defaults.QualityCellular, false
+		},
+		func() { safe.MaskingRules = defaults.MaskingRules },
+		func() { safe.BlockedAppVersions = defaults.BlockedAppVersions },
+	}
+	for _, step := range steps {
+		step()
+		if config, err := renderConfig(projectID, safe); err == nil {
+			return config
+		}
+	}
+	// Not reached: after the last step only defaults and the kill switch remain.
+	return defaultConfigFor(projectID)
+}
+
 type settingsSnapshot struct {
 	projects map[string]projectConfig
 	loadedAt time.Time
@@ -218,8 +243,8 @@ func (c *settingsCache) refreshOnce(ctx context.Context, logger *slog.Logger, lo
 	for projectID, settings := range rows {
 		config, err := renderConfig(projectID, settings)
 		if err != nil {
-			logger.Error("project settings do not validate; serving the safe default", "project_id", projectID, "error", err)
-			config = defaultConfigFor(projectID)
+			logger.Error("project settings do not validate; serving safe defaults for the invalid parts", "project_id", projectID, "error", err)
+			config = renderFallbackConfig(projectID, settings)
 		}
 		projects[projectID] = config
 	}

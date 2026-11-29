@@ -18,6 +18,51 @@ var replayOn = projectSettings{
 	RetentionDays: 14,
 }
 
+// A row that fails validation in one part keeps its valid parts: the kill
+// switch and blocked versions still reach SDKs while replay stays off.
+func TestInvalidSettingsKeepKillSwitchAndBlockedVersions(t *testing.T) {
+	invalidMasking := withSettings(func(s *projectSettings) {
+		s.KillSwitch, s.BlockedAppVersions = true, []string{"1.0.0", "1.0.1"}
+		s.MaskingRules = json.RawMessage(`[{"match":{},"action":"unmask"}]`)
+	})
+	invalidReplay := withSettings(func(s *projectSettings) {
+		s.BlockedAppVersions = []string{"2.0.0"}
+		s.QualityWifi = "ultra"
+	})
+	invalidBlocked := withSettings(func(s *projectSettings) {
+		s.KillSwitch, s.BlockedAppVersions = true, []string{"1.0.0", "1.0.0"}
+	})
+	tests := []struct {
+		name    string
+		row     projectSettings
+		want    string
+		masking string
+	}{
+		{"masking rules invalid", invalidMasking, `"kill_switch":true,"blocked_app_versions":["1.0.0","1.0.1"]`, `"masking_rules":[]`},
+		{"replay invalid", invalidReplay, `"kill_switch":false,"blocked_app_versions":["2.0.0"]`, `"masking_rules":[{"match":{"class":"EditText"},"action":"mask"}]`},
+		{"blocked versions invalid", invalidBlocked, `"kill_switch":true,"blocked_app_versions":[]`, `"masking_rules":[]`},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cache := newSettingsCache()
+			cache.refreshOnce(t.Context(), testDeps(nil, nil).logger, func(context.Context) (map[string]projectSettings, error) {
+				return map[string]projectSettings{testProject: test.row}, nil
+			})
+			config, loaded := cache.config(testProject)
+			var compact bytes.Buffer
+			json.Compact(&compact, config.body)
+			body := compact.String()
+			if !loaded || config.settings.ReplayEnabled || !strings.Contains(body, `"enabled":false`) ||
+				!strings.Contains(body, test.want) || !strings.Contains(body, test.masking) {
+				t.Fatalf("served %s", body)
+			}
+			if config.settings.KillSwitch != test.row.KillSwitch {
+				t.Fatal("kill switch not enforced on uploads")
+			}
+		})
+	}
+}
+
 func serve(handler http.Handler, request *http.Request) *httptest.ResponseRecorder {
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, request)
