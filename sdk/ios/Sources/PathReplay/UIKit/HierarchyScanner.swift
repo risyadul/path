@@ -6,8 +6,10 @@
   /// One O(n) pass over the window's views that collects the rectangles to paint over.
   ///
   /// Masked by default: labels with text, text fields and text views, image views with a
-  /// non-symbol image, web views, video, and SwiftUI hosting views (whole). Precedence is in
-  /// `MaskPolicy`; a masked view's subviews are not visited, since its rectangle covers them.
+  /// non-symbol image, `CATextLayer` text, app views that override `draw(_:)`, web views, video,
+  /// and SwiftUI hosting views (whole). Precedence is in `MaskPolicy`; a masked view's subviews
+  /// are not visited, since its rectangle covers them: a masked container paints its whole
+  /// bounds.
   ///
   /// Web views, video and SwiftUI roots draw content no view property describes, so only an
   /// unmask on that view itself reveals them, never one inherited from a container. A SwiftUI
@@ -156,29 +158,45 @@
       }
       if let sublayers = view.layer.sublayers, sublayers.count > view.subviews.count {
         let isUnmaskedItself = inputs.local == .unmask || inputs.remote == .unmask
-        scanLayers(sublayers, depth: 0, revealsOpaque: isUnmaskedItself, clip: childClip)
+        scanLayers(
+          sublayers, depth: 0, revealsOpaque: isUnmaskedItself, revealsText: isUnmasked,
+          clip: childClip)
       }
       if opensSwiftUIRoot { swiftUIRootDepth += 1 }
       visitChildren(of: view, clip: childClip, inheritsUnmask: isUnmasked, rules: rules)
       if opensSwiftUIRoot { swiftUIRootDepth -= 1 }
     }
 
-    /// Layers without a view of their own, such as an `AVPlayerLayer` added to a plain view.
-    private func scanLayers(_ layers: [CALayer], depth: Int, revealsOpaque: Bool, clip: CGRect) {
+    /// Layers without a view of their own: an `AVPlayerLayer` or a `CATextLayer` added to a
+    /// plain view. Video is shown only when the view is unmasked itself; text also when the
+    /// unmask is inherited, as for labels.
+    private func scanLayers(
+      _ layers: [CALayer], depth: Int, revealsOpaque: Bool, revealsText: Bool, clip: CGRect
+    ) {
       guard let window else { return }
       for layer in layers where !(layer.delegate is UIView) {
+        if isStopped { return }
         guard !layer.isHidden, layer.opacity > 0.01 else { continue }
+        let isMasked: Bool
         if Self.videoLayerClasses.contains(where: { layer.isKind(of: $0) }) {
-          if revealsOpaque { continue }
-          if layer.animationKeys() != nil {
-            isAnimating = true
-            return
+          isMasked = !revealsOpaque
+        } else if let text = layer as? CATextLayer {
+          isMasked = !revealsText && text.string != nil
+        } else {
+          if depth < Self.maxLayerDepth, let sublayers = layer.sublayers {
+            scanLayers(
+              sublayers, depth: depth + 1, revealsOpaque: revealsOpaque, revealsText: revealsText,
+              clip: clip)
           }
-          let rect = windowRect(of: layer, in: window).intersection(clip)
-          if !rect.isNull, !rect.isEmpty { masks.append(rect) }
-        } else if depth < Self.maxLayerDepth, let sublayers = layer.sublayers {
-          scanLayers(sublayers, depth: depth + 1, revealsOpaque: revealsOpaque, clip: clip)
+          continue
         }
+        guard isMasked else { continue }
+        if layer.animationKeys() != nil {
+          isAnimating = true
+          return
+        }
+        let rect = windowRect(of: layer, in: window).intersection(clip)
+        if !rect.isNull, !rect.isEmpty { masks.append(rect) }
       }
     }
 
@@ -241,8 +259,10 @@
         inputs.isSensitiveByDefault = true
       case .swiftUISecure:
         inputs.isSecure = true
-      case .swiftUIDrawing:
+      case .swiftUIDrawing, .customDrawn:
         inputs.isSensitiveByDefault = true
+      case .textLayer:
+        inputs.isSensitiveByDefault = unsafeDowncast(view.layer, to: CATextLayer.self).string != nil
       case .other:
         break
       }

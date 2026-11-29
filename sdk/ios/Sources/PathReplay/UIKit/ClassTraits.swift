@@ -1,4 +1,5 @@
 #if canImport(UIKit) && !os(watchOS)
+  import ObjectiveC
   import UIKit
 
   /// What replay needs to know about a view class, computed once per class.
@@ -6,6 +7,10 @@
     enum Kind {
       case other, label, textField, textView, imageView, webView, video, swiftUISecure
       case swiftUIDrawing
+      /// The view's own layer is a `CATextLayer`.
+      case textLayer
+      /// An app class (not an OS framework's) that overrides `draw(_:)`.
+      case customDrawn
     }
 
     var kind: Kind
@@ -83,6 +88,8 @@
         kind = .imageView
       } else if let webView = webViewClass, view.isKind(of: webView) {
         kind = .webView
+      } else if let layerClass, layerClass.isSubclass(of: CATextLayer.self) {
+        kind = .textLayer
       } else if let layerClass, videoLayerClasses.contains(where: { layerClass.isSubclass(of: $0) })
       {
         kind = .video
@@ -90,12 +97,30 @@
         kind = .swiftUISecure
       } else if isSwiftUI, baseName.contains("DrawingView") || baseName.contains("TextView") {
         kind = .swiftUIDrawing
+      } else if !isSwiftUI, overridesDrawInAppCode(type) {
+        kind = .customDrawn
       } else {
         kind = .other
       }
       return ClassTraits(
         kind: kind, shortName: shortName, names: names, isSwiftUI: isSwiftUI,
         candidates: rules.candidates(forClassNames: names))
+    }
+
+    private static let drawSelector = #selector(UIView.draw(_:))
+    private static let baseDraw = class_getMethodImplementation(UIView.self, drawSelector)
+
+    /// Whether the class that provides `draw(_:)` for `type` is outside the OS frameworks.
+    private static func overridesDrawInAppCode(_ type: AnyClass) -> Bool {
+      guard let draw = class_getMethodImplementation(type, drawSelector), draw != baseDraw
+      else { return false }
+      var owner: AnyClass = type
+      while let superclass = class_getSuperclass(owner),
+        class_getMethodImplementation(superclass, drawSelector) == draw
+      {
+        owner = superclass
+      }
+      return !Bundle(for: owner).bundlePath.contains("/System/Library/")
     }
   }
 #endif

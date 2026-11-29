@@ -13,6 +13,23 @@
     override class var layerClass: AnyClass { AVPlayerLayer.self }
   }
 
+  /// An app view that draws its own content, such as a chart with amounts.
+  private final class ChartView: UIView {
+    override func draw(_ rect: CGRect) {
+      ("Rp 1.250.000" as NSString).draw(at: .zero, withAttributes: nil)
+    }
+  }
+
+  private final class ChartSubclass: UIView {}
+
+  private final class DerivedChartView: UIView {
+    override func draw(_ rect: CGRect) {}
+  }
+
+  private final class CaptionView: UIView {
+    override class var layerClass: AnyClass { CATextLayer.self }
+  }
+
   @MainActor
   @Suite("Replay hierarchy masking (UIKit)")
   struct HierarchyScannerTests {
@@ -368,6 +385,67 @@
       masks = self.masks(root, in: window)
       #expect(!isMasked(player, masks, in: window))
       #expect(!isMasked(host, masks, in: window))
+    }
+
+    // MARK: Custom drawing
+
+    @Test func customDrawnAppViewsAreMaskedByDefault() {
+      let (window, root) = UIKitFixtures.window()
+      let chart = ChartView(frame: CGRect(x: 10, y: 100, width: 300, height: 100))
+      let derived = DerivedChartView(frame: CGRect(x: 10, y: 220, width: 300, height: 40))
+      let plain = ChartSubclass(frame: CGRect(x: 10, y: 280, width: 300, height: 40))
+      let toggle = UISwitch(frame: CGRect(x: 10, y: 340, width: 51, height: 31))
+      let progress = UIProgressView(frame: CGRect(x: 10, y: 390, width: 300, height: 4))
+      let slider = UISlider(frame: CGRect(x: 10, y: 410, width: 300, height: 30))
+      [chart, derived, plain, toggle, progress, slider].forEach(root.addSubview)
+      root.layoutIfNeeded()
+
+      var masks = masks(root, in: window)
+      #expect(isMasked(chart, masks, in: window))
+      #expect(isMasked(derived, masks, in: window))
+      #expect(!isMasked(plain, masks, in: window))
+      // OS framework classes are not custom-drawn app views (their image views follow the
+      // image rules).
+      let traits = UIKitFixtures.scanner().traits
+      for view in [toggle, progress, slider] + [toggle, progress, slider].flatMap(Self.descendants)
+      {
+        #expect(traits.traits(for: view).kind != .customDrawn, "\(type(of: view))")
+      }
+
+      chart.pathUnmasked = true
+      masks = self.masks(root, in: window)
+      #expect(!isMasked(chart, masks, in: window))
+    }
+
+    @Test func textLayersAreMaskedByDefault() {
+      let (window, root) = UIKitFixtures.window()
+      let host = UIView(frame: CGRect(x: 10, y: 100, width: 300, height: 100))
+      let text = CATextLayer()
+      text.string = "Jane Doe"
+      text.frame = CGRect(x: 10, y: 10, width: 200, height: 30)
+      let nested = CALayer()
+      nested.frame = CGRect(x: 0, y: 50, width: 300, height: 50)
+      let deep = CATextLayer()
+      deep.string = "4111 1111"
+      deep.frame = CGRect(x: 0, y: 0, width: 100, height: 20)
+      nested.addSublayer(deep)
+      host.layer.addSublayer(text)
+      host.layer.addSublayer(nested)
+      let caption = CaptionView(frame: CGRect(x: 10, y: 300, width: 300, height: 30))
+      (caption.layer as? CATextLayer)?.string = "Account 1234"
+      let empty = CaptionView(frame: CGRect(x: 10, y: 340, width: 300, height: 30))
+      [host, caption, empty].forEach(root.addSubview)
+
+      var masks = masks(root, in: window)
+      #expect(masks.contains(CGRect(x: 20, y: 110, width: 200, height: 30)), "masks: \(masks)")
+      #expect(masks.contains(CGRect(x: 10, y: 150, width: 100, height: 20)), "masks: \(masks)")
+      #expect(isMasked(caption, masks, in: window))
+      #expect(!isMasked(empty, masks, in: window))
+
+      // Text, unlike opaque content, follows an unmasked container.
+      root.pathUnmasked = true
+      masks = self.masks(root, in: window)
+      #expect(masks.isEmpty, "masks: \(masks)")
     }
 
     private static func descendants(of view: UIView) -> [UIView] {
