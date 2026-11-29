@@ -131,6 +131,9 @@ func TestGoldenPersonsAndPickersSQL(t *testing.T) {
 	sql, params = buildPropertyKeysSQL(testProjectID, hostile)
 	assertNoInterpolation(t, sql, params)
 	checkGolden(t, "property_keys", sql, params)
+	if !strings.Contains(sql, "ORDER BY received_at DESC\n\t\tLIMIT 10000") {
+		t.Fatal("property keys sample is not the most recently received events")
+	}
 
 	checkGolden(t, "person_events", personEventsSQL(true), nil)
 	checkGolden(t, "live_after", liveSQL(true), nil)

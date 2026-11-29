@@ -62,8 +62,9 @@ FORMAT JSONEachRow`
 	return sql, p.values
 }
 
-// buildPropertyKeysSQL samples recent events (optionally of one name) for
-// top-level property keys.
+// buildPropertyKeysSQL samples the most recently received events of the
+// last 30 days (optionally of one name) for top-level property keys, so new
+// keys show up as soon as apps send them.
 func buildPropertyKeysSQL(projectID, event string) (string, map[string]string) {
 	p := newSQLParams(projectID)
 	eventFilter := ""
@@ -74,6 +75,7 @@ func buildPropertyKeysSQL(projectID, event string) (string, map[string]string) {
 FROM (SELECT arrayJoin(JSONExtractKeys(properties)) AS key
 	FROM (SELECT properties FROM path.events
 		WHERE project_id = {project_id:UUID} AND timestamp >= now64(3) - INTERVAL 30 DAY` + eventFilter + `
+		ORDER BY received_at DESC
 		LIMIT ` + strconv.Itoa(propertyKeySampleRows) + `))
 GROUP BY key
 ORDER BY count() DESC, key ASC
