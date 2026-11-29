@@ -63,7 +63,7 @@ func TestComposeBatchRetryCollapses(t *testing.T) {
 	t.Logf("resent batch: %s raw rows, %s after FINAL", raw, final)
 
 	element = clickHouseQuery(t, "SELECT element_selector, element_target_class, element_target_text, element_bounds_w, "+
-		"round(dateDiff('second', client_timestamp, timestamp) / 60) FROM path.events WHERE event_id = '"+tapID+"' FORMAT TSV", nil)
+		"round(dateDiff('second', client_timestamp, timestamp) / 60) FROM path.events FINAL WHERE event_id = '"+tapID+"' FORMAT TSV", nil)
 	if element != "[root]>Button#buy\tButton\tBuy\t120\t10" {
 		t.Fatalf("unexpected element columns %q", element)
 	}
@@ -212,10 +212,11 @@ func uuidV7() string {
 }
 
 // TestComposeRetryAmidConcurrentBatches resends a batch while dozens of other
-// batches insert at the same time, so the retry shares an async insert flush
-// and can be stored twice. Readers deduplicate by event_id, and FINAL must
-// collapse the copies even though the ten-minute clock skew gives each attempt
-// a different corrected timestamp.
+// batches insert at the same time, so the retry shares async insert flushes
+// with them. Every accepted event must be stored; the retry is stored twice,
+// readers deduplicate by event_id, and FINAL must collapse the copies even
+// though the ten-minute clock skew gives each attempt a different corrected
+// timestamp.
 func TestComposeRetryAmidConcurrentBatches(t *testing.T) {
 	const (
 		concurrent      = 35
@@ -320,8 +321,8 @@ func TestComposeFinalCollapsesSkewedCopies(t *testing.T) {
 }
 
 // TestComposeReusedBatchIDStoresBothEventSets checks that a different batch
-// sent under an already used batch_id is stored rather than dropped as a
-// duplicate of the first.
+// sent under an already used batch_id, against the spec, is still stored
+// rather than dropped as a duplicate of the first.
 func TestComposeReusedBatchIDStoresBothEventSets(t *testing.T) {
 	project := composeEnv(t, "migrate", "PATH_BOOTSTRAP_PROJECT_ID")
 	anonymous := randomUUID(4)
@@ -423,43 +424,19 @@ func TestComposeClickHouseOutageOpensCircuit(t *testing.T) {
 // unless every event is accepted. It is safe to call from any goroutine.
 func postAccepted(t *testing.T, body func() string) string {
 	for attempt := 0; ; attempt++ {
-		status, response := sendBatch(t, body())
+		text := body()
+		status, response := sendBatch(t, text)
 		if status == http.StatusTooManyRequests && attempt < 5 {
 			time.Sleep(time.Second)
 			continue
 		}
-		var parsed struct {
-			Results []integrationResult `json:"results"`
-		}
-		if status != http.StatusOK || json.Unmarshal(response, &parsed) != nil {
-			return fmt.Sprintf("HTTP %d %s", status, response)
-		}
-		for _, result := range parsed.Results {
-			if result.Status != "accepted" {
-				return fmt.Sprintf("result %+v", result)
-			}
-		}
-		return ""
+		return acceptedProblem(status, response, strings.Count(text, `"event_id"`))
 	}
 }
 
 // sendBatch posts a batch without failing the test, so goroutines can use it.
 func sendBatch(t *testing.T, body string) (int, []byte) {
-	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, baseURL(t)+"/v1/batch", strings.NewReader(body))
-	if err != nil {
-		return 0, []byte(err.Error())
-	}
-	request.Header.Set("Authorization", "Bearer "+writeKey(t))
-	response, err := (&http.Client{Timeout: 30 * time.Second}).Do(request)
-	if err != nil {
-		return 0, []byte(err.Error())
-	}
-	defer response.Body.Close()
-	payload, err := io.ReadAll(response.Body)
-	if err != nil {
-		return 0, []byte(err.Error())
-	}
-	return response.StatusCode, payload
+	return postWithClient(t, &http.Client{Timeout: 30 * time.Second}, baseURL(t), writeKey(t), body)
 }
 
 // waitOutUTCMidnight keeps a test's attempts on one UTC day, because copies
