@@ -35,6 +35,9 @@ var (
 	errStaleChunk          = apiError{status: http.StatusBadRequest, Code: "stale_chunk", Message: "Replay chunks older than seven days are not stored."}
 	errSettingsUnavailable = apiError{status: http.StatusServiceUnavailable, Code: "unavailable", Message: "Project settings are not loaded or are out of date.", retryAfter: 5}
 	errReplayStoreBusy     = apiError{status: http.StatusServiceUnavailable, Code: "unavailable", Message: "Replay storage is busy.", retryAfter: 1}
+	errChunkConflict       = apiError{status: http.StatusConflict, Code: "chunk_conflict", Message: "This chunk_index is already stored with different content. Do not resend it."}
+	errSessionConflict     = apiError{status: http.StatusConflict, Code: "session_conflict", Message: "The session's stored chunks have another anonymous_id. Do not resend this chunk."}
+	errSessionTooLarge     = apiError{status: http.StatusRequestEntityTooLarge, Code: "session_too_large", Message: "A replay session may store at most 200 MiB of chunks."}
 	errInvalidConfigQuery  = apiError{status: http.StatusBadRequest, Code: "invalid_query", Message: "app_version, sdk_name and sdk_version are required and at most 255 characters."}
 )
 

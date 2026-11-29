@@ -173,7 +173,9 @@ func run(ctx context.Context, cfg config) error {
 	if err := migrateClickHouse(ctx, ch, chMigrations); err != nil {
 		return fmt.Errorf("ClickHouse: %w", err)
 	}
-	if err := provisionClickHouseUser(ctx, ch, "path_ingest", cfg.ingestPassword, cfg.collectorIP, []string{"INSERT ON path.*"}, ""); err != nil {
+	if err := provisionClickHouseUser(ctx, ch, "path_ingest", cfg.ingestPassword, cfg.collectorIP,
+		// The collector reads a session's stored chunks before writing a replay chunk.
+		[]string{"INSERT ON path.*", "SELECT ON path.replay_index"}, ""); err != nil {
 		return err
 	}
 	if err := provisionClickHouseUser(ctx, ch, "path_query", cfg.queryPassword, cfg.apiIP, []string{"SELECT ON path.*"}, " SETTINGS PROFILE 'path_query_limits'"); err != nil {

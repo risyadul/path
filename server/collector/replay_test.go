@@ -25,6 +25,8 @@ type fakeReplayIndex struct {
 	mu   sync.Mutex
 	rows []replayIndexRow
 	err  error
+	// extraBytes is added to every session's stored bytes.
+	extraBytes uint64
 }
 
 func (f *fakeReplayIndex) storeReplay(_ context.Context, row replayIndexRow) error {
@@ -35,6 +37,31 @@ func (f *fakeReplayIndex) storeReplay(_ context.Context, row replayIndexRow) err
 	}
 	f.rows = append(f.rows, row)
 	return nil
+}
+
+// replaySession mirrors the ClickHouse lookup: the lowest stored chunk's
+// anonymous ID, the session's stored bytes and this chunk's content hash.
+func (f *fakeReplayIndex) replaySession(_ context.Context, projectID, sessionID string, chunkIndex uint64) (replaySession, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return replaySession{}, f.err
+	}
+	session := replaySession{StoredBytes: f.extraBytes}
+	lowest := uint64(0)
+	for _, row := range f.rows {
+		if row.ProjectID != projectID || row.SessionID != sessionID {
+			continue
+		}
+		if session.FirstAnonymousID == "" || row.ChunkIndex < lowest {
+			session.FirstAnonymousID, lowest = row.AnonymousID, row.ChunkIndex
+		}
+		session.StoredBytes += uint64(row.ByteSize)
+		if row.ChunkIndex == chunkIndex {
+			session.ChunkIndexed, session.ChunkSHA256 = true, row.ContentSHA256
+		}
+	}
+	return session, nil
 }
 
 func (f *fakeReplayIndex) stored() []replayIndexRow {
@@ -64,9 +91,18 @@ func newReplayFixture(t *testing.T, settings *settingsCache) replayFixture {
 // startMs is ten seconds before testNow.
 var startMs = testNow.Add(-10 * time.Second).UnixMilli()
 
+// replaySessionID started half an hour before testNow, on 2026-11-27.
+var replaySessionID = sessionAt(testNow.Add(-30*time.Minute), 1)
+
+// sessionAt returns a UUIDv7 whose timestamp is at; n fills the random bits.
+func sessionAt(at time.Time, n int) string {
+	ms := fmt.Sprintf("%012x", at.UnixMilli())
+	return fmt.Sprintf("%s-%s-7000-8000-%012d", ms[:8], ms[8:], n)
+}
+
 func replayChunk(mutate func(*replaywire.Chunk)) *replaywire.Chunk {
 	chunk := &replaywire.Chunk{
-		SchemaVersion: 1, SessionID: sessionID, AnonymousID: anonymousID, ChunkIndex: 7,
+		SchemaVersion: 1, SessionID: replaySessionID, AnonymousID: anonymousID, ChunkIndex: 7,
 		StartedAtMs: startMs, EndedAtMs: startMs + 2000,
 		Context: replaywire.Context{AppVersion: "1.2.0", OSName: "Android", OSVersion: "16", DeviceModel: "Pixel 9", SDKName: "path-android", SDKVersion: "0.1.0"},
 		Records: []replaywire.Record{
@@ -107,14 +143,16 @@ func replayRequest(body []byte, key string) *http.Request {
 
 func TestReplayStoresChunkAndIndexRow(t *testing.T) {
 	fixture := newReplayFixture(t, nil)
-	wire := gzipChunk(t, replaywire.Encode(replayChunk(func(c *replaywire.Chunk) { c.UserID = "user-42" })))
+	raw := replaywire.Encode(replayChunk(func(c *replaywire.Chunk) { c.UserID = "user-42" }))
+	wire := gzipChunk(t, raw)
 	recorder := serve(fixture.handler, replayRequest(wire, testKey))
 	if recorder.Code != 200 || recorder.Body.String() != `{"status":"accepted"}`+"\n" {
 		t.Fatalf("got HTTP %d %q", recorder.Code, recorder.Body.String())
 	}
-	key := "replay/" + testProject + "/2026/11/27/" + sessionID + "/00000007.pb.gz"
+	key := "replay/" + testProject + "/2026/11/27/" + replaySessionID + "/00000007.pb.gz"
 	object, ok := fixture.objects.Object(key)
-	if !ok || !bytes.Equal(object.Body, wire) || object.ContentEncoding != "gzip" || object.ContentType != "application/x-protobuf" {
+	if !ok || !bytes.Equal(object.Body, wire) || object.ContentEncoding != "gzip" || object.ContentType != "application/x-protobuf" ||
+		object.Metadata["sha256"] != sha256Hex(string(raw)) {
 		t.Fatalf("stored %v under %v", object.ContentType, fixture.objects.Keys())
 	}
 	rows := fixture.index.stored()
@@ -128,7 +166,7 @@ func TestReplayStoresChunkAndIndexRow(t *testing.T) {
 		row.ExpiresAt != "2026-12-11 23:59:51" || row.FrameCount != 1 || row.SecureFrameCount != 1 || row.TouchCount != 1 ||
 		row.EventCount != 1 || row.RecordCount != 6 || row.ByteSize != len(wire) || row.DeviceModel != "Pixel 9" ||
 		strings.Join(row.ScreenNames, ",") != "Checkout" || strings.Join(row.FrameScreens, ",") != "Checkout" ||
-		len(row.FrameRecords) != 1 || row.FrameRecords[0] != 2 {
+		len(row.FrameRecords) != 1 || row.FrameRecords[0] != 2 || row.ContentSHA256 != sha256Hex(string(raw)) {
 		t.Fatalf("row %+v", row)
 	}
 }
@@ -142,7 +180,8 @@ func TestReplayUploadIsIdempotent(t *testing.T) {
 		}
 	}
 	rows := fixture.index.stored()
-	if keys := fixture.objects.Keys(); len(keys) != 1 || fixture.objects.Puts() != 2 || len(rows) != 2 || rows[0].ObjectKey != rows[1].ObjectKey {
+	// The resend finds its index row and stores nothing again.
+	if keys := fixture.objects.Keys(); len(keys) != 1 || fixture.objects.Puts() != 1 || len(rows) != 1 {
 		t.Fatalf("keys %v, puts %d, rows %d", keys, fixture.objects.Puts(), len(rows))
 	}
 	anonymousPerson, _ := anonymousPersonID(testProject, anonymousID)
@@ -256,7 +295,7 @@ func withSettings(mutate func(*projectSettings)) projectSettings {
 // sessionOutsideSample finds a UUIDv7 whose sampling fraction is >= rate.
 func sessionOutsideSample(t *testing.T, rate float64) string {
 	for i := range 100 {
-		id := fmt.Sprintf("019c9000-d000-7000-8000-%012d", i)
+		id := sessionAt(testNow.Add(-time.Hour), i)
 		if !replaySampled(id, rate) {
 			return id
 		}

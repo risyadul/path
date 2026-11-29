@@ -19,20 +19,27 @@ const (
 	clientStartBurst        = 40
 	clientRetention         = 10 * time.Second
 	maxTrackedClients       = 16_384
+	// Replay uploads may hold at most this fraction of the large-upload budget.
+	replayBudgetDivisor = 4
 )
 
 type batchBudget struct {
 	clientBytes int64
 	total       *semaphore.Weighted
 	large       *semaphore.Weighted
+	// replay caps what replay uploads hold, so replays waiting on slow
+	// object storage cannot take the memory large event batches need.
+	replay *semaphore.Weighted
 }
 
 func newBatchBudget(bytes int64) batchBudget {
+	// Keep one fifth available for small uploads.
+	large := bytes/5*4 + bytes%5*4/5
 	return batchBudget{
 		clientBytes: bytes / clientBudgetDivisor,
 		total:       semaphore.NewWeighted(bytes),
-		// Keep one fifth available for small uploads.
-		large: semaphore.NewWeighted(bytes/5*4 + bytes%5*4/5),
+		large:       semaphore.NewWeighted(large),
+		replay:      semaphore.NewWeighted(large / replayBudgetDivisor),
 	}
 }
 
@@ -40,9 +47,11 @@ type batchReservation struct {
 	budget        batchBudget
 	client        *semaphore.Weighted
 	declaredLarge bool
-	decoded       int64
-	bytes         int64 // Charged bytes: decoded * heapBytesPerDecodedByte.
-	largeBytes    int64
+	// replay charges the budget's replay share as well.
+	replay     bool
+	decoded    int64
+	bytes      int64 // Charged bytes: decoded * heapBytesPerDecodedByte, or the exact bytes after shrink.
+	largeBytes int64
 }
 
 // grow raises the reservation to cover decoded body bytes, charged at their
@@ -63,7 +72,15 @@ func (r *batchReservation) grow(decoded int64) bool {
 		r.client.Release(delta)
 		return false
 	}
+	if r.replay && !r.budget.replay.TryAcquire(delta) {
+		r.budget.large.Release(largeDelta)
+		r.client.Release(delta)
+		return false
+	}
 	if !r.budget.total.TryAcquire(delta) {
+		if r.replay {
+			r.budget.replay.Release(delta)
+		}
 		r.budget.large.Release(largeDelta)
 		r.client.Release(delta)
 		return false
@@ -72,9 +89,30 @@ func (r *batchReservation) grow(decoded int64) bool {
 	return true
 }
 
+// shrink lowers the charge to bytes of live heap, for a request that has
+// dropped its decoded data and keeps only a buffer of that size.
+func (r *batchReservation) shrink(bytes int64) {
+	if bytes >= r.bytes {
+		return
+	}
+	delta := r.bytes - bytes
+	largeBytes := min(r.largeBytes, bytes)
+	r.budget.total.Release(delta)
+	r.budget.large.Release(r.largeBytes - largeBytes)
+	if r.replay {
+		r.budget.replay.Release(delta)
+	}
+	r.client.Release(delta)
+	r.bytes, r.largeBytes = bytes, largeBytes
+	r.decoded = (bytes + heapBytesPerDecodedByte - 1) / heapBytesPerDecodedByte
+}
+
 func (r *batchReservation) release() {
 	r.budget.total.Release(r.bytes)
 	r.budget.large.Release(r.largeBytes)
+	if r.replay {
+		r.budget.replay.Release(r.bytes)
+	}
 	r.client.Release(r.bytes)
 }
 

@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+
+	"github.com/risyadul/path/server/internal/clickhouse"
 )
 
 // eventStore durably writes a batch. It returns nil only after every table
@@ -22,8 +24,14 @@ type rowInserter interface {
 	InsertJSONEachRow(ctx context.Context, table string, settings url.Values, rows io.Reader) error
 }
 
+// rowReader runs read queries; the collector reads only path.replay_index.
+type rowReader interface {
+	ReadRows(ctx context.Context, q clickhouse.ReadQuery, row func(json.RawMessage) error) error
+}
+
 type clickHouseStore struct {
 	client rowInserter
+	reader rowReader
 }
 
 // store inserts events first. Storage is at-least-once: the deduplication

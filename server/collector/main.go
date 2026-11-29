@@ -49,7 +49,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 
 	objects := s3.New(cfg.s3, defaultMaxReplayPuts)
 	defer objects.Close()
-	store := clickHouseStore{client: client}
+	store := clickHouseStore{client: client, reader: client}
 
 	server := &http.Server{
 		Addr: cfg.address,
