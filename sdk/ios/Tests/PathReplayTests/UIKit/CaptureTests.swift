@@ -261,7 +261,7 @@
       harness.host.state.isUploadPaused = true
       harness.refresh()
       let (recorder, _) = UIKitFixtures.recorder(harness)
-      #expect(ReplayRecorder.isSecureScreen(window))
+      #expect(PathSecureScreen.isSecure(window))
       recorder.capture(window)
       harness.drain()
       harness.closeChunk()
@@ -274,7 +274,7 @@
       #expect(chunk.records.contains { $0.kind == 6 })  // the viewport still describes the screen
 
       root.pathMasked = false
-      #expect(!ReplayRecorder.isSecureScreen(window))
+      #expect(!PathSecureScreen.isSecure(window))
     }
   }
 

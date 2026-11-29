@@ -37,7 +37,7 @@
         targetIndex == nil && !chain.contains { ClassInfo.entry(for: type(of: $0)).isHostingView }
 
       // Views at or below the outermost masked view are masked (a masked container hides
-      // everything inside it).
+      // everything inside it). On a secure screen every node is.
       var identifiers: [String?] = []
       identifiers.reserveCapacity(chain.count)
       var outermostMasked = -1
@@ -47,6 +47,9 @@
         if parsed.isMasked || view.pathMasked || view is UITextInput {
           outermostMasked = position
         }
+      }
+      if let window = hitView.window, PathSecureScreen.isSecure(window) {
+        outermostMasked = chain.count - 1
       }
 
       var ancestry: [CapturedView] = []

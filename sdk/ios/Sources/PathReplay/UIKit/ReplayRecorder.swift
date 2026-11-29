@@ -152,7 +152,7 @@
     /// Captures `window` now, within the per-capture budget.
     @discardableResult
     func capture(_ window: UIWindow) -> CaptureScheduler.Outcome {
-      if Self.isSecureScreen(window) {
+      if PathSecureScreen.isSecure(window) {
         // Nothing is drawn, so no pixels of the screen exist anywhere.
         counters.securePlaceholders += 1
         pipeline.submitSecurePlaceholder(
@@ -265,29 +265,6 @@
         depth += 1
         if current.transitionCoordinator != nil { return true }
         if let presented = current.presentedViewController {
-          controller = presented
-        } else if let navigation = current as? UINavigationController {
-          controller = navigation.topViewController
-        } else if let tabs = current as? UITabBarController {
-          controller = tabs.selectedViewController
-        } else {
-          controller = nil
-        }
-      }
-      return false
-    }
-
-    /// A screen the app marked secure: the window, or the view of the visible view controller
-    /// (following presentations, navigation and tab bar controllers), is `pathMasked`. Replay
-    /// records a hidden-screen placeholder for it instead of drawing the window.
-    static func isSecureScreen(_ window: UIWindow) -> Bool {
-      if window.pathMasked { return true }
-      var controller = window.rootViewController
-      var depth = 0
-      while let current = controller, depth < 16 {
-        depth += 1
-        if current.viewIfLoaded?.pathMasked == true { return true }
-        if let presented = current.presentedViewController, !presented.isBeingDismissed {
           controller = presented
         } else if let navigation = current as? UINavigationController {
           controller = navigation.topViewController

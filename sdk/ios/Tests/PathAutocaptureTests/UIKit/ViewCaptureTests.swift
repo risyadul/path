@@ -73,6 +73,43 @@
       #expect(node.text == nil && node.accessibilityLabel == nil && node.resID == "balance")
     }
 
+    @Test func tapsOnASecureWindowCarryNoTextOnAnyNode() {
+      fixture.window.pathMasked = true
+      let button = fixture.add(UIButton(type: .system))
+      button.setTitle("Pay Rp 1.250.000", for: .normal)
+      button.accessibilityLabel = "Pay Rp 1.250.000"
+      button.layoutIfNeeded()
+
+      let (element, _) = element(button.titleLabel ?? button)
+      #expect(element.nodes.map(\.className).first == "UIButton")
+      #expect(element.nodes.allSatisfy { $0.text == nil && $0.accessibilityLabel == nil })
+    }
+
+    @Test func tapsOutsideTheMaskedViewOfASecureScreenCarryNoText() {
+      // The visible controller's view is masked; the tapped label is outside it (as a
+      // navigation bar title would be).
+      let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+      let controller = UIViewController()
+      window.rootViewController = controller
+      window.isHidden = false
+      controller.view.pathMasked = true
+      let title = UILabel(frame: CGRect(x: 10, y: 50, width: 200, height: 30))
+      title.text = "Jane Doe"
+      title.isAccessibilityElement = true
+      title.accessibilityLabel = "Jane Doe"
+      window.addSubview(title)
+      #expect(PathSecureScreen.isSecure(window))
+
+      let result = ViewCapture.capture(hitView: title, windowPoint: CGPoint(x: 20, y: 60))
+      let nodes = ElementBuilder.element(from: result.capture).nodes
+      #expect(nodes.first?.className == "UILabel")
+      #expect(nodes.allSatisfy { $0.text == nil && $0.accessibilityLabel == nil })
+
+      controller.view.pathMasked = false
+      let shown = ViewCapture.capture(hitView: title, windowPoint: CGPoint(x: 20, y: 60))
+      #expect(ElementBuilder.element(from: shown.capture).nodes.first?.text == "Jane Doe")
+    }
+
     @Test func plainViewsAreDeadTapsAttributedToTheHitView() {
       let label = fixture.add(UILabel())
       label.text = "Just text"

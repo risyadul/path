@@ -52,8 +52,10 @@
         : MainThreadBudget(maxRollingPercent: maxRollingPercent) { clock.nanoseconds }
       return CaptureEnvironment(
         submit: recorder.submit,
-        isTripped: { [unowned self] in isTripped },
-        trip: { [unowned self] in tripErrors.append($0) },
+        // Weak: `InstallTests` leaves the real hooks installed after its environment is gone,
+        // and a released environment then reads as tripped so the hooks do nothing.
+        isTripped: { [weak self] in self?.isTripped ?? true },
+        trip: { [weak self] in self?.tripErrors.append($0) },
         budget: budget
       )
     }
