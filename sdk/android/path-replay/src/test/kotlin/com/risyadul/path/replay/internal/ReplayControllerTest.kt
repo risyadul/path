@@ -254,11 +254,13 @@ class ReplayControllerTest {
         copier: PixelCopier,
     ) = ReplayRecorder(
         controller = controller,
-        collector = MaskCollector(MaskTags(AutocaptureR.id.path_mask, R.id.path_unmask)),
+        // A frozen clock: a cold JVM must not push the walk past its 4 ms deadline.
+        collector = MaskCollector(MaskTags(AutocaptureR.id.path_mask, R.id.path_unmask)) { 0L },
         copier = copier,
         frameMonitor = null,
         pathIdTagKey = AutocaptureR.id.path_element_id,
         budget = MainThreadBudget(maxWindowPercent = 100.0),
+        nanoTime = { 0L },
     )
 
     private fun activityWithText(): Activity {
@@ -320,6 +322,40 @@ class ReplayControllerTest {
         assertEquals(1, frames.size)
         assertEquals(null, frames.single().bytes(1))
         assertEquals(1L, controller.stats.securePlaceholders.get())
+    }
+
+    private fun touch(
+        recorder: ReplayRecorder,
+        window: Window,
+    ) {
+        val now = android.os.SystemClock.uptimeMillis()
+        for (action in listOf(android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP)) {
+            val event = android.view.MotionEvent.obtain(now, now, action, 10f, 10f, 0)
+            recorder.onTouch(window, event)
+            event.recycle()
+        }
+    }
+
+    private fun touchRecords(controller: ReplayController): Int {
+        controller.onForeground(false)
+        idle()
+        return chunks(controller).sumOf { chunk -> chunk.messages(9).count { it.has(3) } }
+    }
+
+    @Test
+    fun `touches on a secure window are never recorded`() {
+        val controller = active()
+        val activity = activityWithText()
+        val recorder = recorder(controller, RecordingCopier(Color.WHITE))
+        activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        touch(recorder, activity.window)
+        assertEquals(0, touchRecords(controller))
+
+        controller.onForeground(true)
+        idle()
+        activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        touch(recorder, activity.window)
+        assertEquals(2, touchRecords(controller))
     }
 
     @Test

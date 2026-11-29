@@ -28,7 +28,9 @@ class TapCapturerTest {
         resolvers: List<TapTargetResolver> = emptyList(),
         deadTaps: Boolean = true,
         interaction: Interaction = Interaction.TAP,
-    ): RawTap? = TapCapturer({ resolvers }, deadTaps).capture(root, 50f, activity.rowCenterY(row), interaction, 7L, 9L)
+        isSecure: Boolean = false,
+    ): RawTap? =
+        TapCapturer({ resolvers }, deadTaps).capture(root, 50f, activity.rowCenterY(row), interaction, 7L, 9L, isSecure)
 
     @Test
     fun tapsOnChildrenAttributeToTheNearestClickableAncestor() {
@@ -108,5 +110,25 @@ class TapCapturerTest {
         assertEquals("checkout.pay", tap.pathId)
         assertEquals(5f, tap.windowX - tap.targetLeft)
         assertEquals(20f, tap.targetWidth)
+    }
+
+    @Test
+    fun tapsOnSecureWindowsCarryNoTextOrLabels() {
+        val inner = CapturedNode(null, "Compose:Button", -1, "pay", "Pay", "Pay", 2)
+        val resolver =
+            TapTargetResolver { view, x, _, _ ->
+                if (view is Button) ResolvedTarget(listOf(inner), true, null, x, 0f, 1f, 1f) else null
+            }
+
+        val card = checkNotNull(capture(0, isSecure = true))
+        val pay = checkNotNull(capture(1, isSecure = true))
+        val resolved = checkNotNull(capture(1, listOf(resolver), isSecure = true))
+
+        for (tap in listOf(card, pay, resolved)) {
+            assertTrue(tap.nodes.all { it.text == null && it.label == null })
+        }
+        assertSame(Button::class.java, pay.nodes[0].type)
+        assertEquals("home.pickup", card.pathId)
+        assertEquals("pay", resolved.nodes[0].resName)
     }
 }

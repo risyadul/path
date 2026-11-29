@@ -3,6 +3,7 @@ package com.risyadul.path.autocapture.internal
 import android.view.MotionEvent
 import android.view.ViewConfiguration
 import android.view.Window
+import android.view.WindowManager
 import androidx.annotation.MainThread
 import com.risyadul.path.internal.KillSwitch
 import com.risyadul.path.internal.MainThreadBudget
@@ -23,6 +24,7 @@ internal fun interface TapSink {
  * Turns touch streams into taps. Between ACTION_DOWN and ACTION_UP it only compares numbers; on a
  * tap's ACTION_UP it spends at most one measured capture ([MAX_TAP_NANOS]) on the main thread.
  * When the SDK's rolling main-thread budget is already spent, the tap is skipped and counted.
+ * Taps on FLAG_SECURE windows are recorded without any text or labels.
  */
 @MainThread
 internal class TapRecorder(
@@ -113,9 +115,10 @@ internal class TapRecorder(
         }
         val x = event.x
         val y = event.y
+        val isSecure = window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0
         val report =
             meter.measure(MAX_TAP_NANOS) {
-                val tap = capturer.capture(root, x, y, interaction, clock(), event.eventTime)
+                val tap = capturer.capture(root, x, y, interaction, clock(), event.eventTime, isSecure)
                 if (tap != null) {
                     sink.submit(tap.at) { builder.build(tap) }
                     captured++

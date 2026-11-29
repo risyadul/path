@@ -99,6 +99,17 @@ class TapRecorderTest {
     }
 
     @Test
+    fun tapsOnASecureWindowAreRecordedWithoutText() {
+        activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+
+        tap(50f, activity.rowCenterY(1))
+
+        val nodes = (payloads.single().build() as AutocaptureEvent).element.nodes
+        assertEquals("Button", nodes[0].className)
+        assertTrue(nodes.all { it.text == null && it.a11yLabel == null })
+    }
+
+    @Test
     fun nothingIsCapturedWhileNotRecording() {
         isRecording = false
         tap(50f, activity.rowCenterY(1))

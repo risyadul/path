@@ -14,6 +14,7 @@ import com.risyadul.path.internal.capture.Interaction
  * Main-thread half of tap capture. It hit-tests one branch, picks the nearest clickable ancestor
  * and copies a few fields per ancestor into a [RawTap]. It never visits children of the target,
  * never reads text beyond the first [TEXT_NODES] nodes, and never reads masked or input text.
+ * On a FLAG_SECURE window it reads no text or labels at all, so a PIN pad cannot be rebuilt.
  * Strings are cut to [MAX_CHARS] chars here; names, selectors and JSON are built off the main
  * thread by [ElementBuilder].
  */
@@ -32,6 +33,7 @@ internal class TapCapturer(
         interaction: Interaction,
         at: Long,
         uptime: Long,
+        isSecure: Boolean = false,
     ): RawTap? {
         val path = hitTest.descend(root, x, y)
         val deepest = path.last
@@ -42,7 +44,7 @@ internal class TapCapturer(
         if (isDead && !captureDeadTaps) return null
         val inner = if (viewTarget < 0) resolved else null
         val target = if (viewTarget >= 0) viewTarget else deepest
-        val nodes = nodes(path, target, inner)
+        val nodes = nodes(path, target, inner, isSecure)
         val view = path.views[target]
         return RawTap(
             at = at,
@@ -93,8 +95,9 @@ internal class TapCapturer(
         path: HitPath,
         target: Int,
         inner: ResolvedTarget?,
+        isSecure: Boolean,
     ): List<CapturedNode> {
-        val masked = maskedPrefix(path, target)
+        val masked = maskedPrefix(path, target, isSecure)
         val innerNodes = inner?.nodes.orEmpty()
         val nodes = ArrayList<CapturedNode>(target + 1 + innerNodes.size)
         innerNodes.forEach { nodes.add(if (masked[target]) it.withoutText() else it) }
@@ -102,13 +105,14 @@ internal class TapCapturer(
         return nodes
     }
 
-    /** masked[i] is true when the view at i or any of its ancestors is marked with pathMask(). */
+    /** masked[i] is true when the window is secure or the view at i or an ancestor is marked with pathMask(). */
     private fun maskedPrefix(
         path: HitPath,
         target: Int,
+        isSecure: Boolean,
     ): BooleanArray {
         val masked = BooleanArray(target + 1)
-        var isMasked = false
+        var isMasked = isSecure
         for (i in 0..target) {
             isMasked = isMasked || path.views[i].getTag(R.id.path_mask) == true
             masked[i] = isMasked

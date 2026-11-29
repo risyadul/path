@@ -62,7 +62,8 @@ internal class PlatformPixelCopier(
  * [MessageQueue.IdleHandler]; on idle it checks the last frame and the shared main-thread budget,
  * walks the tree once for mask rectangles (≤ [MAX_CAPTURE_NANOS], aborting and skipping past it)
  * and requests a [PixelCopy] delivered on the replay thread. FLAG_SECURE windows are never copied.
- * Touches come from autocapture's Window.Callback hook, MOVE coalesced to 10 Hz.
+ * Touches come from autocapture's Window.Callback hook, MOVE coalesced to 10 Hz; touches on
+ * FLAG_SECURE windows are dropped so a PIN pad cannot be rebuilt from the trail.
  */
 @MainThread
 @RequiresApi(Build.VERSION_CODES.O)
@@ -159,7 +160,7 @@ internal class ReplayRecorder(
         window: Window,
         event: MotionEvent,
     ) {
-        if (!controller.isActive) return
+        if (!controller.isActive || isSecure(window)) return
         val phase =
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> TouchPhase.DOWN
@@ -218,7 +219,7 @@ internal class ReplayRecorder(
         decor.getLocationOnScreen(location)
         originX = location[0]
         originY = location[1]
-        if (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0) {
+        if (isSecure(window)) {
             gate.beginWalk()
             controller.onSecureWindow(wallClock(), viewport)
             gate.finish(now)
@@ -226,6 +227,9 @@ internal class ReplayRecorder(
         }
         walkAndCopy(window, decor, density, viewport, now)
     }
+
+    private fun isSecure(window: Window): Boolean =
+        window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0
 
     private fun isCapturable(decor: View): Boolean = decor.isAttachedToWindow && decor.width > 0 && decor.height > 0
 
