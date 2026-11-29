@@ -15,9 +15,6 @@ internal class CaptureGate {
     private var drawGeneration = 0
 
     @Volatile
-    private var geometryGeneration = 0
-
-    @Volatile
     private var walkedGeneration = 0
 
     @Volatile
@@ -27,7 +24,6 @@ internal class CaptureGate {
     var minIntervalMillis: Long = DEFAULT_INTERVAL_MILLIS
 
     private val inFlight = AtomicBoolean()
-    private val staleInARow = AtomicInteger()
 
     val isDirty: Boolean get() = drawGeneration != walkedGeneration
     val isInFlight: Boolean get() = inFlight.get()
@@ -39,7 +35,6 @@ internal class CaptureGate {
 
     /** OnGlobalLayoutListener / OnScrollChangedListener: a counter bump. Main thread. */
     fun onGeometryChanged() {
-        geometryGeneration++
         drawGeneration++
     }
 
@@ -67,7 +62,7 @@ internal class CaptureGate {
 
     /** Called on main right before the walk; the snapshot is checked again when pixels arrive. */
     fun beginWalk(): Snapshot {
-        val snapshot = Snapshot(drawGeneration, geometryGeneration)
+        val snapshot = Snapshot(drawGeneration)
         walkedGeneration = snapshot.draw
         return snapshot
     }
@@ -80,19 +75,11 @@ internal class CaptureGate {
 
     /**
      * Whether pixels copied after [snapshot] still match the walked tree. Any draw in between makes
-     * the frame stale. After [MAX_STALE_IN_A_ROW] stale frames in a row (a looping animation),
-     * a frame is accepted when no layout or scroll happened, since masked views did not move.
+     * the frame stale and it is dropped, always: a draw can move content the mask rectangles were
+     * computed for, so a looping animation records no frames rather than unmasked ones.
      */
     fun isFresh(snapshot: Snapshot): Boolean {
-        if (drawGeneration == snapshot.draw) {
-            staleInARow.set(0)
-            return true
-        }
-        val stale = staleInARow.incrementAndGet()
-        if (stale > MAX_STALE_IN_A_ROW && geometryGeneration == snapshot.geometry) {
-            staleInARow.set(0)
-            return true
-        }
+        if (drawGeneration == snapshot.draw) return true
         walkedGeneration = NEVER
         return false
     }
@@ -104,7 +91,6 @@ internal class CaptureGate {
 
     class Snapshot(
         val draw: Int,
-        val geometry: Int,
     )
 
     enum class IdleDecision {
@@ -116,7 +102,6 @@ internal class CaptureGate {
 
     companion object {
         const val DEFAULT_INTERVAL_MILLIS = 1_000L
-        const val MAX_STALE_IN_A_ROW = 3
         private const val NEVER = Int.MIN_VALUE
     }
 }

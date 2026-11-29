@@ -69,20 +69,17 @@ class CaptureGateTest {
     }
 
     @Test
-    fun `a looping animation is accepted after repeated stale frames when nothing moved`() {
-        repeat(CaptureGate.MAX_STALE_IN_A_ROW) {
+    fun `stale frames are always dropped, even during a looping animation`() {
+        repeat(10) {
             val snapshot = gate.beginWalk()
             gate.onDraw()
             assertFalse(gate.isFresh(snapshot))
         }
-        val snapshot = gate.beginWalk()
-        gate.onDraw()
-        assertTrue(gate.isFresh(snapshot))
     }
 
     @Test
-    fun `layout or scroll changes never relax the stale check`() {
-        repeat(CaptureGate.MAX_STALE_IN_A_ROW + 2) {
+    fun `layout or scroll changes make a frame stale`() {
+        repeat(5) {
             val snapshot = gate.beginWalk()
             gate.onGeometryChanged()
             assertFalse(gate.isFresh(snapshot))
