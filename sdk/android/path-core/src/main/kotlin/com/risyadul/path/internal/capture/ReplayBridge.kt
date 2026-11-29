@@ -74,7 +74,7 @@ public object ReplayBridge {
     @Volatile
     private var listener: Listener? = null
 
-    /** wifi, cellular, ethernet, vpn, none or unknown (as in event context). */
+    /** wifi, cellular, ethernet, other (VPN, Bluetooth…), none or unknown (as in event context). */
     public val networkType: String get() = networkTypeProvider()
 
     public fun setListener(value: Listener?) {

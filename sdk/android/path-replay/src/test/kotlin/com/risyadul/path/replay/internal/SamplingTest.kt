@@ -32,6 +32,13 @@ class SamplingTest {
     }
 
     @Test
+    fun `sampling ignores the case of the session id, as on iOS`() {
+        val id = "0192F3A1-7B2C-7D4E-8F90-A1B2C3D4E5F6"
+        assertEquals(Sampling.fraction(id.lowercase()), Sampling.fraction(id), 0.0)
+        assertEquals(Sampling.fraction("abc"), Sampling.fraction("ABC"), 0.0)
+    }
+
+    @Test
     fun `fraction matches the documented SHA-256 prefix`() {
         // SHA-256("abc") starts with ba7816bf8f01cfea.
         assertEquals(0xba7816bf8f01cfeaUL.toDouble() / 18446744073709551616.0, Sampling.fraction("abc"), 1e-12)

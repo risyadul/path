@@ -83,6 +83,17 @@ class ReplayGateTest {
     }
 
     @Test
+    fun `unknown networks never allow replay and other networks count as cellular`() {
+        val cellular = config(cellular = true)
+        assertFalse(ReplayGate.isNetworkAllowed(cellular, "unknown"))
+        assertFalse(ReplayGate.isNetworkAllowed(cellular, "none"))
+        assertFalse(ReplayGate.isNetworkAllowed(cellular, ""))
+        assertTrue(ReplayGate.isNetworkAllowed(cellular, "other"))
+        assertFalse(ReplayGate.isNetworkAllowed(config(), "other"))
+        assertFalse(ReplayGate.isUploadAllowed(true, true, false, cellular, "unknown"))
+    }
+
+    @Test
     fun `uploads follow consent, recording, kill switch and network`() {
         assertTrue(ReplayGate.isUploadAllowed(true, true, false, config(), "wifi"))
         assertFalse(ReplayGate.isUploadAllowed(false, true, false, config(), "wifi"))

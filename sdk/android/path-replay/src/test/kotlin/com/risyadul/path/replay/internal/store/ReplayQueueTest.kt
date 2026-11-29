@@ -31,6 +31,25 @@ class ReplayQueueTest {
     }
 
     @Test
+    fun `chunks older than seven days are dropped`() {
+        val dir = folder.newFolder()
+        var now = 10L * DAY_MILLIS
+        val queue = ReplayQueue(dir, clock = { now })
+        queue.enqueue(byteArrayOf(1))
+        queue.enqueue(byteArrayOf(2))
+        val files = checkNotNull(dir.listFiles()).sortedBy { it.name }
+        assertTrue(files[0].setLastModified(now - 7 * DAY_MILLIS - 1))
+        assertTrue(files[1].setLastModified(now - 6 * DAY_MILLIS))
+
+        assertArrayEquals(byteArrayOf(2), checkNotNull(queue.oldest()).read())
+        assertEquals(1, queue.size())
+        assertFalse(files[0].exists())
+
+        now += 2 * DAY_MILLIS
+        assertNull(ReplayQueue(dir, clock = { now }).oldest())
+    }
+
+    @Test
     fun `the byte cap drops the oldest chunks`() {
         val queue = ReplayQueue(folder.newFolder(), maxBytes = 25)
         repeat(3) { queue.enqueue(ByteArray(10) { _ -> it.toByte() }) }
@@ -62,5 +81,9 @@ class ReplayQueueTest {
         assertTrue(reloaded.isOptedIn())
         assertEquals(4L, reloaded.nextChunkIndex("s-1"))
         assertEquals(0L, reloaded.nextChunkIndex("s-2"))
+    }
+
+    private companion object {
+        const val DAY_MILLIS = 24L * 60 * 60 * 1000
     }
 }

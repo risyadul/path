@@ -15,7 +15,8 @@ internal class QueuedChunk(
 
 /**
  * Replay's own disk queue: one file per gzip-encoded chunk in [directory]
- * (`noBackupFilesDir/path-replay/queue`), capped at [maxBytes] by dropping the oldest files.
+ * (`noBackupFilesDir/path-replay/queue`), capped at [maxBytes] by dropping the oldest files and
+ * at [maxAgeMillis] (7 days, as on iOS) by dropping files written before that.
  * Writes are atomic (temp file + rename). Shared by the replay and upload threads; never touched
  * on the main thread, so its lock is never contended by UI work.
  */
@@ -23,6 +24,8 @@ internal class QueuedChunk(
 internal class ReplayQueue(
     private val directory: File,
     private val maxBytes: Long = MAX_BYTES,
+    private val maxAgeMillis: Long = MAX_AGE_MILLIS,
+    private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private val files = TreeMap<Long, File>()
     private var totalBytes = 0L
@@ -45,6 +48,7 @@ internal class ReplayQueue(
     @Synchronized
     fun enqueue(gzipped: ByteArray): Int {
         load()
+        dropExpired()
         if (gzipped.size > maxBytes) return 1
         if (!directory.isDirectory && !directory.mkdirs()) throw IOException("Cannot create replay queue")
         val seq = nextSeq++
@@ -70,6 +74,7 @@ internal class ReplayQueue(
     @Synchronized
     fun oldest(): QueuedChunk? {
         load()
+        dropExpired()
         val entry = files.firstEntry() ?: return null
         return QueuedChunk(entry.key, entry.value)
     }
@@ -110,10 +115,23 @@ internal class ReplayQueue(
         nextSeq = (newestSeq() ?: -1L) + 1
     }
 
+    /** Files are written in sequence order, so expired ones are at the head. */
+    private fun dropExpired() {
+        val cutoff = clock() - maxAgeMillis
+        while (true) {
+            val oldest = files.firstEntry() ?: return
+            if (oldest.value.lastModified() >= cutoff) return
+            files.remove(oldest.key)
+            totalBytes -= oldest.value.length()
+            oldest.value.delete()
+        }
+    }
+
     private fun newestSeq(): Long? = files.lastEntry()?.key
 
     companion object {
         const val MAX_BYTES = 20L * 1024 * 1024
+        const val MAX_AGE_MILLIS = 7L * 24 * 60 * 60 * 1000
         private const val SUFFIX = ".pb.gz"
         private const val TEMP_SUFFIX = ".tmp"
     }
