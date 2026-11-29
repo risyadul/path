@@ -23,10 +23,11 @@
 
 # Applied to the dashboard and the API. The dashboard bundle loads only
 # same-origin scripts, styles, fonts and images; the replay player and
-# heatmaps also show frames decoded in the browser as blob: images.
+# heatmaps decode frames with createImageBitmap and draw them on canvases,
+# which needs no img-src entry.
 (security_headers) {
 	header {
-		Content-Security-Policy "default-src 'self'; img-src 'self' blob:; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'"
+		Content-Security-Policy "default-src 'self'; img-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'"
 		X-Content-Type-Options nosniff
 		X-Frame-Options DENY
 		Referrer-Policy no-referrer
