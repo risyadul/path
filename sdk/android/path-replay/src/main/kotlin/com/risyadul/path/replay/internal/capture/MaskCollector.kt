@@ -3,8 +3,10 @@
 package com.risyadul.path.replay.internal.capture
 
 import android.content.res.Resources
+import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.RectF
+import android.graphics.drawable.BitmapDrawable
 import android.text.InputType
 import android.text.method.PasswordTransformationMethod
 import android.view.SurfaceView
@@ -50,6 +52,11 @@ internal class MaskRects {
         count++
     }
 
+    /** Drops every rectangle added after the first [newCount]. */
+    fun truncate(newCount: Int) {
+        if (newCount in 0 until count) count = newCount
+    }
+
     fun copy(): IntArray = rects.copyOf(count * 4)
 
     private companion object {
@@ -74,8 +81,11 @@ internal class MaskTags(
  * views marked `path:mask` and views matched by mask rules. A view's own decision (tag or rule)
  * beats its parent's; mask beats unmask on the same view; inputs and opaque views (WebView,
  * SurfaceView, TextureView, Compose roots) are unmasked only by a decision on that view itself,
- * never by an inherited one, and password inputs never. Rotated or scaled views mask their whole
- * transformed bounds. Gives up when [collect]'s deadline passes so the capture can be skipped.
+ * never by an inherited one, and password inputs never. App and third-party classes that override
+ * `onDraw` or `dispatchDraw` (checked once per class) and views with bitmap backgrounds are masked
+ * unless unmasked. A group masked on itself paints its whole bounds unless a descendant is
+ * unmasked. Rotated or scaled views mask their whole transformed bounds. Gives up when [collect]'s deadline passes so the
+ * capture can be skipped.
  */
 @MainThread
 @Suppress("TooManyFunctions") // Small helpers keep the per-view walk branch-light.
@@ -83,7 +93,7 @@ internal class MaskCollector(
     private val tags: MaskTags,
     private val nanoTime: () -> Long = System::nanoTime,
 ) {
-    private val kinds = HashMap<Class<*>, Int>()
+    private val traits = HashMap<Class<*>, Int>()
     private val classNamesCache = HashMap<Class<*>, Array<String>>()
     private val entryNames = HashMap<Int, String?>()
     private val subject = Subject()
@@ -94,6 +104,7 @@ internal class MaskCollector(
     private var out = MaskRects()
     private var deadline = 0L
     private var resources: Resources? = null
+    private var revealed = 0
 
     private val segmentIndices = IntArray(MAX_DEPTH)
     private val segmentIds = IntArray(MAX_DEPTH)
@@ -115,6 +126,7 @@ internal class MaskCollector(
         this.deadline = deadlineNanos
         this.pathIdKey = pathIdTagKey
         this.resources = root.resources
+        this.revealed = 0
         val width = root.width
         val height = root.height
         visit(root, 0f, 0f, 0, DECISION_INHERIT_NONE, 0, 0, width, height, null, 0)
@@ -170,25 +182,19 @@ internal class MaskCollector(
         }
         val own = ownDecision(view, depth)
         val effective = if (own != DECISION_INHERIT_NONE) own else inherited
-        val kind = kindOf(view.javaClass)
-        val masked = isMasked(view, kind, own, effective)
-        if (masked) {
-            if (ownTransform != null) {
-                if (ownTransform[4] == 0) {
-                    ownTransform[4] = 1
-                    out.add(ownTransform[0], ownTransform[1], ownTransform[2], ownTransform[3])
-                }
-            } else {
-                out.add(
-                    maxOf(left, clipLeft),
-                    maxOf(top, clipTop),
-                    minOf(right, clipRight),
-                    minOf(bottom, clipBottom),
-                )
-            }
+        val traits = traitsOf(view.javaClass)
+        val kind = traits and KIND_MASK
+        val masked = isMasked(view, traits, own, effective)
+        if (!masked && own == DECISION_UNMASK) revealed++
+        val isWalked = kind != KIND_OPAQUE && view is ViewGroup && view.childCount > 0 && depth + 1 < MAX_DEPTH
+        // A masked group is painted after its children, as a whole, unless one of them is unmasked.
+        if (masked && (!isWalked || ownTransform != null)) {
+            addMask(ownTransform, left, top, right, bottom, clipLeft, clipTop, clipRight, clipBottom)
         }
-        if (kind == KIND_OPAQUE || view !is ViewGroup || depth + 1 >= MAX_DEPTH) return
-        if (masked && ownTransform != null) return
+        if (!isWalked || (masked && ownTransform != null)) return
+        view as ViewGroup
+        val firstChildRect = out.count
+        val revealedBefore = revealed
         val childClipLeft: Int
         val childClipTop: Int
         val childClipRight: Int
@@ -213,7 +219,7 @@ internal class MaskCollector(
                 childX,
                 childY,
                 depth + 1,
-                effective,
+                if (masked) DECISION_MASK else effective,
                 childClipLeft,
                 childClipTop,
                 childClipRight,
@@ -222,6 +228,31 @@ internal class MaskCollector(
                 i,
             )
             if (out.isAborted) return
+        }
+        if (masked && revealed == revealedBefore) {
+            // With clipChildren off, children may draw outside the group: keep their rectangles.
+            if (view.clipChildren) out.truncate(firstChildRect)
+            addMask(null, left, top, right, bottom, clipLeft, clipTop, clipRight, clipBottom)
+        }
+    }
+
+    @Suppress("LongParameterList")
+    private fun addMask(
+        transform: IntArray?,
+        left: Int,
+        top: Int,
+        right: Int,
+        bottom: Int,
+        clipLeft: Int,
+        clipTop: Int,
+        clipRight: Int,
+        clipBottom: Int,
+    ) {
+        if (transform == null) {
+            out.add(maxOf(left, clipLeft), maxOf(top, clipTop), minOf(right, clipRight), minOf(bottom, clipBottom))
+        } else if (transform[4] == 0) {
+            transform[4] = 1
+            out.add(transform[0], transform[1], transform[2], transform[3])
         }
     }
 
@@ -234,21 +265,63 @@ internal class MaskCollector(
 
     private fun isMasked(
         view: View,
-        kind: Int,
+        traits: Int,
         own: Int,
         effective: Int,
     ): Boolean {
-        if (rules.isMaskAll && kind != KIND_GROUP) return true
-        return when (kind) {
-            KIND_EDIT -> isPassword(view as TextView) || own != DECISION_UNMASK
-            KIND_TEXT -> isTextMasked(view as TextView, effective)
-            KIND_IMAGE -> (view as ImageView).drawable != null && effective != DECISION_UNMASK
+        val kind = traits and KIND_MASK
+        return when {
+            rules.isMaskAll && kind != KIND_GROUP -> true
+            kind == KIND_EDIT -> isPassword(view as TextView) || own != DECISION_UNMASK
             // Opaque content (WebView, Compose root, video) is shown only by an unmask on the view itself.
-            KIND_OPAQUE -> own != DECISION_UNMASK
-            KIND_GROUP -> own == DECISION_MASK && (view as ViewGroup).childCount == 0
-            else -> effective == DECISION_MASK
+            kind == KIND_OPAQUE -> own != DECISION_UNMASK
+            isMaskedByKind(view, kind, own, effective) -> true
+            effective == DECISION_UNMASK -> false
+            else -> traits and TRAIT_CUSTOM_DRAWN != 0 || view.background is BitmapDrawable
         }
     }
+
+    private fun isMaskedByKind(
+        view: View,
+        kind: Int,
+        own: Int,
+        effective: Int,
+    ): Boolean =
+        when (kind) {
+            KIND_TEXT -> isTextMasked(view as TextView, effective)
+            KIND_IMAGE -> (view as ImageView).drawable != null && effective != DECISION_UNMASK
+            KIND_GROUP -> own == DECISION_MASK
+            else -> effective == DECISION_MASK
+        }
+
+    /** Whether an app or third-party class in [type]'s hierarchy draws its own content. */
+    private fun isCustomDrawn(type: Class<*>): Boolean {
+        var current: Class<*>? = type
+        while (current != null && !isFramework(current.name)) {
+            if (declaresDraw(current, ON_DRAW) || declaresDraw(current, DISPATCH_DRAW)) return true
+            current = current.superclass
+        }
+        return false
+    }
+
+    private fun isFramework(name: String): Boolean = FRAMEWORK_PACKAGES.any(name::startsWith)
+
+    /** A class whose methods cannot be inspected is treated as drawing its own content. */
+    @Suppress("SwallowedException") // A missing method is the expected "does not draw" answer.
+    private fun declaresDraw(
+        type: Class<*>,
+        name: String,
+    ): Boolean =
+        try {
+            type.getDeclaredMethod(name, Canvas::class.java)
+            true
+        } catch (_: NoSuchMethodException) {
+            false
+        } catch (_: LinkageError) {
+            true
+        } catch (_: SecurityException) {
+            true
+        }
 
     private fun isTextMasked(
         text: TextView,
@@ -288,19 +361,24 @@ internal class MaskCollector(
         }
     }
 
+    /** The view kind plus [TRAIT_CUSTOM_DRAWN], computed once per class. */
+    private fun traitsOf(type: Class<*>): Int =
+        traits.getOrPut(type) {
+            val kind = kindOf(type)
+            if (isCustomDrawn(type)) kind or TRAIT_CUSTOM_DRAWN else kind
+        }
+
     private fun kindOf(type: Class<*>): Int =
-        kinds.getOrPut(type) {
-            when {
-                EditText::class.java.isAssignableFrom(type) -> KIND_EDIT
-                TextView::class.java.isAssignableFrom(type) -> KIND_TEXT
-                ImageView::class.java.isAssignableFrom(type) -> KIND_IMAGE
-                WebView::class.java.isAssignableFrom(type) ||
-                    SurfaceView::class.java.isAssignableFrom(type) ||
-                    TextureView::class.java.isAssignableFrom(type) ||
-                    type.name == COMPOSE_VIEW -> KIND_OPAQUE
-                ViewGroup::class.java.isAssignableFrom(type) -> KIND_GROUP
-                else -> KIND_OTHER
-            }
+        when {
+            EditText::class.java.isAssignableFrom(type) -> KIND_EDIT
+            TextView::class.java.isAssignableFrom(type) -> KIND_TEXT
+            ImageView::class.java.isAssignableFrom(type) -> KIND_IMAGE
+            WebView::class.java.isAssignableFrom(type) ||
+                SurfaceView::class.java.isAssignableFrom(type) ||
+                TextureView::class.java.isAssignableFrom(type) ||
+                type.name == COMPOSE_VIEW -> KIND_OPAQUE
+            ViewGroup::class.java.isAssignableFrom(type) -> KIND_GROUP
+            else -> KIND_OTHER
         }
 
     private fun classNamesOf(type: Class<*>): Array<String> =
@@ -395,12 +473,20 @@ internal class MaskCollector(
         private const val KIND_EDIT = 3
         private const val KIND_IMAGE = 4
         private const val KIND_OPAQUE = 5
+        private const val KIND_MASK = 0xFF
+        private const val TRAIT_CUSTOM_DRAWN = 0x100
         private const val MAX_DEPTH = 128
         private const val DEADLINE_CHECK_MASK = 31
         private const val PACKAGE_SHIFT = 24
         private const val MAX_CACHED_IDS = 4_096
         private const val ROOT = "[root]"
         private const val COMPOSE_VIEW = "androidx.compose.ui.platform.AndroidComposeView"
+        private const val ON_DRAW = "onDraw"
+        private const val DISPATCH_DRAW = "dispatchDraw"
+
+        /** Known widgets: their drawing is handled by kind (text, image, opaque) or draws no content. */
+        private val FRAMEWORK_PACKAGES =
+            arrayOf("android.", "androidx.", "com.android.", "com.google.android.material.")
         private const val TEXT_PASSWORD = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         private const val TEXT_VISIBLE_PASSWORD =
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD

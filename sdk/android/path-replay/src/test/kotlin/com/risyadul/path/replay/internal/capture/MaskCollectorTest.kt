@@ -1,6 +1,9 @@
 package com.risyadul.path.replay.internal.capture
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.ColorDrawable
 import android.text.InputType
 import android.view.SurfaceView
@@ -185,6 +188,85 @@ class MaskCollectorTest {
         val root = column(SurfaceView(context), text())
         val rules = MaskingRules.parse(JSONArray("""[{"match":{"selector":"[root]"},"action":"unmask"}]"""))
         assertEquals(listOf(row(0)), collect(root, rules))
+    }
+
+    /** An app view that draws its own content. */
+    private class Chart(
+        context: Context,
+    ) : View(context) {
+        override fun onDraw(canvas: Canvas) {
+            canvas.drawColor(0xFF000000.toInt())
+        }
+    }
+
+    /** An app group that draws over its children. */
+    private class Badged(
+        context: Context,
+    ) : FrameLayout(context) {
+        override fun dispatchDraw(canvas: Canvas) {
+            super.dispatchDraw(canvas)
+            canvas.drawColor(0x80000000.toInt())
+        }
+    }
+
+    /** An app subclass that draws nothing of its own. */
+    private class PlainCard(
+        context: Context,
+    ) : FrameLayout(context)
+
+    private class PlainChart(
+        context: Context,
+    ) : View(context)
+
+    @Test
+    fun `custom-drawn app views are masked by default and shown by an unmask`() {
+        val root = column(Chart(context), Chart(context).apply { pathUnmask() }, PlainChart(context))
+        assertEquals(listOf(row(0)), collect(root))
+    }
+
+    @Test
+    fun `custom-drawn app groups mask their whole bounds`() {
+        val group = Badged(context).apply { addView(View(context), FrameLayout.LayoutParams(10, 10)) }
+        val plain = PlainCard(context).apply { addView(View(context), FrameLayout.LayoutParams(10, 10)) }
+        assertEquals(listOf(row(0)), collect(column(group, plain)))
+    }
+
+    @Test
+    fun `a group masked on itself paints its whole bounds`() {
+        val group =
+            FrameLayout(context).apply {
+                pathMask()
+                addView(text(), FrameLayout.LayoutParams(50, 20))
+                addView(View(context), FrameLayout.LayoutParams(10, 10))
+            }
+        assertEquals(listOf(row(0)), collect(column(group)))
+    }
+
+    @Test
+    fun `a masked group with an unmasked descendant masks children one by one`() {
+        val shown = text().apply { pathUnmask() }
+        val hidden = text()
+        val group =
+            LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                pathMask()
+                addView(hidden, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ROW / 2))
+                addView(shown, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ROW / 2))
+            }
+        assertEquals(listOf(listOf(0, 0, WIDTH, ROW / 2)), collect(column(group)))
+    }
+
+    @Test
+    fun `bitmap backgrounds are masked unless unmasked`() {
+        val bitmap = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888)
+        val photo = View(context).apply { background = BitmapDrawable(context.resources, bitmap) }
+        val shown =
+            View(context).apply {
+                background = BitmapDrawable(context.resources, bitmap)
+                pathUnmask()
+            }
+        val plain = View(context).apply { background = ColorDrawable(0xFF0000FF.toInt()) }
+        assertEquals(listOf(row(0)), collect(column(photo, shown, plain)))
     }
 
     @Test
