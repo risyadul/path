@@ -4,7 +4,7 @@
 | --- | --- |
 | `path-core` | Public `Path` API, event queue, uploader, remote config, kill switch and the main-thread budget meter |
 | `path-autocapture` | Tap, screen and OkHttp network-error autocapture for Views, Activities and Fragments |
-| `path-replay` | Masked-screenshot session replay with touch trail, screen and event markers (API 34+) |
+| `path-replay` | Masked-screenshot session replay with touch trail, screen and event markers (API 28+) |
 | `path-compose` | Compose tap capture, `Modifier.pathId`/`pathMask` and Navigation screens; Compose and Navigation are compile-only |
 | `sample` | View-based app; its `withPath` flavor depends on all four SDK modules and sends events to a local collector, its `withoutPath` flavor has no SDK |
 | `benchmark` | Cold-start and scroll frame-timing Macrobenchmarks for both sample flavors |
@@ -166,15 +166,26 @@ view.pathUnmask()             // show safe content; pathMask() hides more
   `replay.enabled`, the session is sampled (sticky: the first 8 bytes of
   SHA-256(lowercase(session_id)) as a fraction of 2^64 below `sample_rate`), the network is Wi-Fi
   or Ethernet (cellular and `other` only with `cellular_allowed`; offline or unknown never), the
-  kill switch is off and the device runs API 34+. Before API 34 `PixelCopy` reads pixels back on
-  the calling thread, so `PathReplay.install` does nothing there and `stats()` reports
-  `unsupported_api`. After replay opt-out or a kill switch the draw, layout and scroll listeners
-  are removed.
+  kill switch is off and the device runs API 28+. On API 23–27 `PathReplay.install` does nothing
+  and `stats()` reports `unsupported_api`: before API 28 a window `PixelCopy` includes the surface
+  insets of dialogs, so the pixels would not line up with the masks. After replay opt-out or a
+  kill switch the draw, layout and scroll listeners are removed.
 - **Capture.** Per root window an `OnDrawListener` only bumps a counter. At most `max_fps` times a
   second (default 1) the replay thread arms one `MessageQueue.IdleHandler`; on idle it skips when
   the last frame was slow (FrameMetrics, delivered off the main thread) or the shared 2% budget is
   spent, walks the tree once for mask rectangles (≤ 4 ms, aborted and skipped past that) and calls
-  `PixelCopy` into a pooled bitmap scaled to ≤ 360 px wide. A frame is dropped when anything drew
+  `PixelCopy` into a pooled bitmap scaled to ≤ 360 px wide. A window with changes not drawn yet
+  is not walked. From API 34 the main thread makes the request, which returns at once; on API
+  28–33 `PixelCopy` reads pixels back on the calling thread, so the request is posted to the
+  replay thread, for the walked window size, and the main thread does not wait for it. There the
+  readback still runs on the app's RenderThread and can delay the next frame, so on API 28–33 jank
+  until the readback ends counts against replay (self-protection below). The request is made under a lock
+  and only for a window that is attached, visible, and not closing: an Activity's pause closes its
+  window and its dialogs, a decor's detach closes its window, and a hidden dialog (`hide()`) is
+  invisible before its surface is released. The main thread waits on that lock only when a window
+  closes during a readback, while the replay thread holds it at display priority. On API 28–33 a
+  paused Activity's window (under a permission dialog, say) is not captured. Skips show in
+  `skipped_closing_window` and `skipped_pending_draw`. A frame is dropped when anything drew
   between the walk and the copy. Masking, deduplication, WebP encoding (lossy on API 30+),
   chunking, storage and upload run on background threads. `FLAG_SECURE` windows are never copied;
   they leave a frame record with no image, record no touches, and their taps carry no text or
