@@ -20,7 +20,12 @@ import (
 // server-side through {name:Type} placeholders and never interpolated into SQL.
 type ReadQuery struct {
 	// SQL must end with FORMAT JSONEachRow.
-	SQL    string
+	SQL string
+	// Params hold raw values; ReadRows escapes each one. ClickHouse reads an
+	// Array parameter as a quoted literal instead, which that escaping would
+	// corrupt, so an Array value the escaping would change is refused. Bind
+	// such elements one by one, e.g. [{a:String}, {b:String}]; arrays of
+	// UUIDs or numbers are unaffected.
 	Params map[string]string
 	// Settings are sent as URL parameters, e.g. max_result_rows.
 	Settings map[string]string
@@ -43,6 +48,11 @@ func (c *Client) ReadRows(ctx context.Context, q ReadQuery, row func(json.RawMes
 	}
 	if q.MaxResponseBytes <= 0 {
 		return errors.New("read query needs a response size limit")
+	}
+	for _, match := range arrayParam.FindAllStringSubmatch(q.SQL, -1) {
+		if value := q.Params[match[1]]; escapeParam(value) != value {
+			return fmt.Errorf("Array parameter %q holds characters ClickHouse would read unescaped; bind its elements separately", match[1])
+		}
 	}
 	values := url.Values{}
 	for _, name := range slices.Sorted(maps.Keys(q.Settings)) {
@@ -118,6 +128,10 @@ func (c *countingReader) Read(p []byte) (int, error) {
 // how the server parses query parameter values: without it a backslash
 // starts an escape sequence (a trailing one fails the query and "\t"
 // becomes a tab), and a raw tab or newline ends the value early.
+// arrayParam matches a placeholder of an Array type, e.g. {ids:Array(UUID)},
+// capturing its name.
+var arrayParam = regexp.MustCompile(`\{([A-Za-z0-9_]+):\s*Array\(`)
+
 var paramEscaper = strings.NewReplacer(`\`, `\\`, "\t", `\t`, "\n", `\n`, "\r", `\r`, "\x00", `\0`)
 
 func escapeParam(value string) string { return paramEscaper.Replace(value) }

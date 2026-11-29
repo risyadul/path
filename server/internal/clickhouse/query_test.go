@@ -37,11 +37,11 @@ func TestReadRowsBindsParametersAndSettings(t *testing.T) {
 		io.WriteString(w, "{\"n\":1}\n{\"n\":2}\n")
 	})
 
-	const sql = "SELECT number AS n FROM numbers({count:UInt8}) WHERE {project:UUID} != '' FORMAT JSONEachRow"
+	const sql = "SELECT number AS n FROM numbers({count:UInt8}) WHERE {project:UUID} != '' AND notEmpty({ids:Array(UUID)}) FORMAT JSONEachRow"
 	var rows []string
 	err := client.ReadRows(t.Context(), ReadQuery{
 		SQL:              sql,
-		Params:           map[string]string{"count": "2", "project": "x' OR 1=1 --"},
+		Params:           map[string]string{"count": "2", "project": "x' OR 1=1 --", "ids": "['00000000-0000-4000-8000-000000000001']"},
 		Settings:         map[string]string{"readonly": "2", "max_result_rows": "10"},
 		MaxResponseBytes: 1 << 10,
 	}, func(row json.RawMessage) error {
@@ -58,6 +58,7 @@ func TestReadRowsBindsParametersAndSettings(t *testing.T) {
 		t.Fatalf("SQL was rewritten: %q", gotSQL)
 	}
 	if gotQuery.Get("param_project") != "x' OR 1=1 --" || gotQuery.Get("param_count") != "2" ||
+		gotQuery.Get("param_ids") != "['00000000-0000-4000-8000-000000000001']" ||
 		gotQuery.Get("readonly") != "2" || gotQuery.Get("max_result_rows") != "10" {
 		t.Fatalf("unexpected URL parameters %v", gotQuery)
 	}
@@ -71,6 +72,7 @@ func TestReadRowsRejectsUnsafeInput(t *testing.T) {
 		{SQL: "SELECT 1 FORMAT JSONEachRow", MaxResponseBytes: 10, Params: map[string]string{"a&b": "1"}},
 		{SQL: "SELECT 1 FORMAT JSONEachRow", MaxResponseBytes: 10, Settings: map[string]string{"query": "DROP TABLE x"}},
 		{SQL: "SELECT 1 FORMAT JSONEachRow", MaxResponseBytes: 10, Settings: map[string]string{"param_x": "1"}},
+		{SQL: "SELECT has({v: Array(String)}, 'a') FORMAT JSONEachRow", MaxResponseBytes: 10, Params: map[string]string{"v": `['it\'s']`}},
 	}
 	for _, q := range tests {
 		if err := client.ReadRows(t.Context(), q, func(json.RawMessage) error { return nil }); err == nil {
@@ -116,6 +118,7 @@ func TestEscapeParam(t *testing.T) {
 		`a\tb`:                  `a\\tb`,
 		"tab\tnewline\nnul\x00": `tab\tnewline\nnul\0`,
 		"cr\r":                  `cr\r`,
+		`\N`:                    `\\N`,
 		`>CardView(?::eq[(][0-9]+[)])?#cvPickup$`: `>CardView(?::eq[(][0-9]+[)])?#cvPickup$`,
 	}
 	for in, want := range tests {
