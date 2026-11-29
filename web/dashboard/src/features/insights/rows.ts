@@ -13,9 +13,6 @@ export const MEASURE_LABELS: Record<Measure, string> = {
   per_user: "Average per user",
 }
 
-/** Breakdown value the API uses for everything outside the top values. */
-export const OTHER_VALUE = "$other"
-
 export type InsightsRow = {
   key: string
   letter: string
@@ -27,16 +24,26 @@ export type InsightsRow = {
   total: number
   points: readonly { t: string; v: number }[]
   colorIndex: number
+  /** The previous period's series with the same key; null when it had none. */
   previous: {
     total: number
     points: readonly { t: string; v: number }[]
   } | null
 }
 
-export function breakdownLabel(value: string | null | undefined): string {
-  if (value === OTHER_VALUE) return "Other values"
-  if (value === null || value === undefined || value === "") return "(not set)"
-  return value
+/** A breakdown key as the API sends it on series and funnel rows. */
+export type BreakdownKey = {
+  breakdown_value?: string | null
+  is_other?: boolean
+}
+
+/** Human label for a breakdown key. Values are shown verbatim, whatever they look like. */
+export function breakdownLabel({ breakdown_value, is_other }: BreakdownKey) {
+  if (is_other === true) return "Other values"
+  if (breakdown_value === null || breakdown_value === undefined) {
+    return "(not set)"
+  }
+  return breakdown_value
 }
 
 const measureLabel = (measure: string) =>
@@ -44,7 +51,8 @@ const measureLabel = (measure: string) =>
 
 /**
  * Turns the API series into display rows: each gets the letter of the
- * series it answers (A–E), a colour slot and its previous-period twin.
+ * series it answers (A–E), a colour slot and its previous-period twin,
+ * matched by key. A row whose key the previous period lacks gets none.
  */
 export function buildRows(
   result: InsightsResult,
@@ -52,7 +60,11 @@ export function buildRows(
   hasBreakdown: boolean,
 ): InsightsRow[] {
   let pointer = 0
+  // Older servers send no series_index: match event and measure in order.
   const letterOf = (series: InsightsSeries) => {
+    if (series.series_index !== undefined) {
+      return SERIES_LETTERS[series.series_index] ?? "?"
+    }
     for (let index = pointer; index < requested.length; index += 1) {
       const candidate = requested[index]
       const sameEvent =
@@ -69,35 +81,42 @@ export function buildRows(
     return SERIES_LETTERS[pointer] ?? "?"
   }
 
-  const compare = result.compare ?? null
-  const occurrences = new Map<string, number>()
   const identity = (series: InsightsSeries) =>
-    `${series.event}\u0000${series.measure}\u0000${series.breakdown_value ?? ""}`
-  const previousByKey = new Map<string, InsightsSeries>()
-  if (compare) {
+    JSON.stringify([
+      series.series_index ?? null,
+      series.event,
+      series.measure,
+      series.breakdown_value ?? null,
+      series.is_other === true,
+    ])
+  /** identity + occurrence, so repeated identical series stay apart. */
+  const keysOf = (list: readonly InsightsSeries[]) => {
     const seen = new Map<string, number>()
-    for (const series of compare) {
+    return list.map((series) => {
       const base = identity(series)
       const count = seen.get(base) ?? 0
       seen.set(base, count + 1)
-      previousByKey.set(`${base}\u0000${String(count)}`, series)
-    }
+      return `${base}#${String(count)}`
+    })
   }
 
+  const compare = result.compare ?? null
+  const previousByKey = new Map<string, InsightsSeries>()
+  if (compare) {
+    keysOf(compare).forEach((key, index) => {
+      const series = compare[index]
+      if (series) previousByKey.set(key, series)
+    })
+  }
+
+  const keys = keysOf(result.series)
   return result.series.map((series, index) => {
-    const base = identity(series)
-    const count = occurrences.get(base) ?? 0
-    occurrences.set(base, count + 1)
-    const key = `${base}\u0000${String(count)}`
+    const key = keys[index] ?? String(index)
     const letter = letterOf(series)
-    const breakdown = hasBreakdown
-      ? breakdownLabel(series.breakdown_value)
-      : null
-    const previous = compare
-      ? (previousByKey.get(key) ?? compare[index])
-      : undefined
+    const breakdown = hasBreakdown ? breakdownLabel(series) : null
+    const previous = previousByKey.get(key)
     return {
-      key: `${letter}\u0000${key}`,
+      key: `${letter}:${key}`,
       letter,
       event: series.event,
       measure: series.measure,

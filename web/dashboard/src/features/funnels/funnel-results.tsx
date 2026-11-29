@@ -220,16 +220,20 @@ export function FunnelBreakdown({
           <tbody>
             {breakdowns.map((row) => {
               const last = row.steps.at(-1)
+              const label = breakdownLabel({
+                breakdown_value: row.value,
+                is_other: row.is_other,
+              })
               return (
                 <tr
-                  key={row.value ?? "\u0000"}
+                  key={JSON.stringify([row.value, row.is_other === true])}
                   className="h-9 border-b border-rule hover:bg-surface-hover"
                 >
                   <th
                     scope="row"
                     className="max-w-60 truncate pr-3 text-left font-mono font-normal"
                   >
-                    {breakdownLabel(row.value)}
+                    {label}
                   </th>
                   {row.steps.map((step, index) => (
                     <td

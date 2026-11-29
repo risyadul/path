@@ -158,6 +158,16 @@ describe("Insights chart option", () => {
             label: "b",
             event: "Order Created",
             measure: "total",
+            breakdown_value: null,
+            is_other: true,
+            total: 1,
+            points: points([1]),
+          },
+          {
+            label: "b2",
+            event: "Order Created",
+            measure: "total",
+            // A real value that happens to look like the old placeholder.
             breakdown_value: "$other",
             total: 1,
             points: points([1]),
@@ -186,6 +196,7 @@ describe("Insights chart option", () => {
     expect(rows.map(({ letter, name }) => `${letter} ${name}`)).toEqual([
       "A Order Created · Total events · Android",
       "A Order Created · Total events · Other values",
+      "A Order Created · Total events · $other",
       "A Order Created · Total events · (not set)",
       "B Cart Viewed · Unique users · Android",
     ])

@@ -74,6 +74,42 @@ describe("Funnels screen", () => {
     ])
   })
 
+  it("labels missing values and real values that look like placeholders", async () => {
+    const [android, other] = funnelResult.breakdowns ?? []
+    if (!android || !other) throw new Error("fixture changed")
+    installApi({
+      "GET /me": me,
+      "POST /projects/p1/funnels": {
+        ...funnelResult,
+        breakdowns: [
+          android,
+          { ...android, value: "$other" },
+          { ...android, value: "$none" },
+          { ...android, value: null },
+          other,
+        ],
+      },
+    })
+    renderDashboard(
+      url(
+        `&breakdown=${encodeURIComponent(JSON.stringify({ kind: "property", key: "plan" }))}`,
+      ),
+    )
+    const table = await screen.findByRole("table", {
+      name: "Funnel conversion for each value of plan",
+    })
+    const labels = within(table)
+      .getAllByRole("rowheader")
+      .map((cell) => cell.textContent)
+    expect(labels).toEqual([
+      "Android",
+      "$other",
+      "$none",
+      "(not set)",
+      "Other values",
+    ])
+  })
+
   it("reorders steps with buttons and Alt+arrows, announcing the move", async () => {
     installApi({ "GET /me": me, "POST /projects/p1/funnels": funnelResult })
     const user = userEvent.setup()

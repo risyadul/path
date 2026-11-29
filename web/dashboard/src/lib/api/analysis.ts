@@ -141,12 +141,23 @@ export function fetchPropertyKeys(
 
 const pointSchema = z.looseObject({ t: z.string(), v: z.number() })
 
+/**
+ * A breakdown key: `breakdown_value` is null for events without the key and
+ * on the one `is_other` series/row that holds every value outside the top ten.
+ */
+const breakdownKeyShape = {
+  breakdown_value: z.optional(z.nullable(z.string())),
+  is_other: z.optional(z.boolean()),
+}
+
 const insightsSeriesSchema = z.looseObject({
+  /** Index of the requested series this answers (absent from older servers). */
+  series_index: z.optional(z.number()),
   label: z.string(),
   event: z.string(),
   defined_event_id: z.optional(z.string()),
   measure: z.string(),
-  breakdown_value: z.optional(z.nullable(z.string())),
+  ...breakdownKeyShape,
   total: z.number(),
   points: z.array(pointSchema),
 })
@@ -189,6 +200,7 @@ const funnelResultSchema = z.looseObject({
       z.array(
         z.looseObject({
           value: z.nullable(z.string()),
+          is_other: z.optional(z.boolean()),
           steps: z.array(funnelStepSchema),
         }),
       ),

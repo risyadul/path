@@ -111,7 +111,8 @@ export const funnelResult: FunnelResult = {
       ],
     },
     {
-      value: "$other",
+      value: null,
+      is_other: true,
       steps: [
         {
           event: "Cart Viewed",
