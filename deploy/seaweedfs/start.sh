@@ -1,6 +1,7 @@
 #!/bin/sh
 # Runs SeaweedFS as one process (master, volume, filer and S3 gateway), creates
-# the replay bucket and marks the container ready for the healthcheck.
+# the replay bucket and marks the container ready for the healthcheck
+# (healthcheck.sh then writes and deletes a probe object on every check).
 set -eu
 
 : "${PATH_S3_ACCESS_KEY:?set PATH_S3_ACCESS_KEY in deploy/.env}"
@@ -42,9 +43,16 @@ JSON
 
 # Small volumes suit a single-node replay store; -volume.max=0 sizes the count
 # from free disk space. Logs go to stderr so the tmpfs does not fill up.
-weed -logtostderr server -dir=/data -ip=127.0.0.1 -ip.bind=0.0.0.0 \
+#
+# Master (9333), volume (8080), filer (8888), their gRPC ports and metrics
+# listen on loopback only: they have no authentication. Only the S3 gateway
+# (8333, SigV4) and its gRPC port listen on the container's addresses, and
+# the container joins only the internal storage network shared with the
+# collector and API. The Iceberg and Lance endpoints are off.
+weed -logtostderr server -dir=/data -ip=127.0.0.1 -ip.bind=127.0.0.1 \
     -master.volumeSizeLimitMB=1024 -volume.max=0 \
-    -s3 -s3.port=8333 -s3.config=/tmp/path-s3.json -s3.iam=false -s3.port.iceberg=0 &
+    -s3 -s3.port=8333 -s3.ip.bind=0.0.0.0 -s3.config=/tmp/path-s3.json -s3.iam=false \
+    -s3.port.iceberg=0 -s3.port.lance=0 &
 server_pid=$!
 stop() {
     kill -TERM "$server_pid" 2>/dev/null || true
