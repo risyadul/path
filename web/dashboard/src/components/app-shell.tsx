@@ -5,7 +5,7 @@ import { logout } from "@/lib/api/auth"
 import { cn } from "@/lib/utils"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { getRouteApi, Link, Outlet, useNavigate } from "@tanstack/react-router"
-import { SettingsIcon } from "lucide-react"
+import { ArrowRightLeftIcon, SettingsIcon } from "lucide-react"
 import { toast } from "sonner"
 
 const navigation = [
@@ -72,11 +72,24 @@ export function AppShell() {
               </li>
             ))}
           </ol>
-          <ul className="lg:mt-auto lg:border-t lg:border-rule lg:pt-2">
+          <ul className="flex gap-px lg:mt-auto lg:flex-col lg:border-t lg:border-rule lg:pt-2">
+            <li>
+              <Link
+                to="/settings/migration"
+                activeOptions={{ includeSearch: false }}
+                className={navLinkClass}
+              >
+                <ArrowRightLeftIcon
+                  aria-hidden="true"
+                  className="size-3.5 text-text-subtle max-lg:hidden"
+                />
+                Migration
+              </Link>
+            </li>
             <li>
               <Link
                 to="/settings"
-                activeOptions={{ includeSearch: false }}
+                activeOptions={{ includeSearch: false, exact: true }}
                 className={navLinkClass}
               >
                 <SettingsIcon

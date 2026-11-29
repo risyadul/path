@@ -23,6 +23,7 @@ const destinations = [
   ["Replays", "/replays"],
   ["Heatmaps", "/heatmaps"],
   ["Data", "/data"],
+  ["Migration", "/settings/migration"],
   ["Settings", "/settings"],
 ] as const
 
