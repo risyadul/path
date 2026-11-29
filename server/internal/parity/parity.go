@@ -18,6 +18,9 @@ const (
 	MaxNames = 200
 	// StaleAfter marks a report stale when its newest row is older than this.
 	StaleAfter = 36 * time.Hour
+	// MinGateDays is the shortest gate: a passing streak of at least this
+	// many computed days.
+	MinGateDays = 14
 
 	// SourceMixpanel is the only source today.
 	SourceMixpanel = "mixpanel"
@@ -32,7 +35,16 @@ const (
 	StatusPass             Status = "pass"
 	StatusFail             Status = "fail"
 	StatusInsufficientData Status = "insufficient_data"
+	// StatusStale replaces pass and insufficient_data when the newest
+	// computation is older than StaleAfter: the job is not running, so the
+	// gate cannot be called met.
+	StatusStale Status = "stale"
 )
+
+// GateDays is the gate length for a requested window of days.
+func GateDays(days int) int {
+	return max(MinGateDays, days)
+}
 
 // DiffRatio returns (path − source) / source, and false when source is zero.
 func DiffRatio(source, path uint64) (float64, bool) {
@@ -119,10 +131,11 @@ type totals struct {
 	days         map[string]Row
 }
 
-// Evaluate builds the report for requiredDays from rows. The window ends at
-// the latest day present in rows; rows outside it are ignored. Rows must hold
-// at most one entry per (day, event).
-func Evaluate(rows []Row, requiredDays int, now time.Time) Report {
+// Evaluate builds the report for GateDays(windowDays) from rows. The window ends
+// at the latest day present in rows; rows outside it are ignored. Rows must
+// hold at most one entry per (day, event).
+func Evaluate(rows []Row, windowDays int, now time.Time) Report {
+	requiredDays := GateDays(windowDays)
 	report := Report{
 		Source:       SourceMixpanel,
 		Status:       StatusInsufficientData,
@@ -133,7 +146,7 @@ func Evaluate(rows []Row, requiredDays int, now time.Time) Report {
 		PathOnly:     []Name{},
 		SourceOnly:   []Name{},
 	}
-	if len(rows) == 0 || requiredDays < 1 {
+	if len(rows) == 0 {
 		return report
 	}
 
@@ -206,6 +219,9 @@ func Evaluate(rows []Row, requiredDays int, now time.Time) Report {
 		report.Status = StatusPass
 	case failed:
 		report.Status = StatusFail
+	}
+	if report.Stale && report.Status != StatusFail {
+		report.Status = StatusStale
 	}
 	return report
 }

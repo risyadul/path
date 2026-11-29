@@ -77,6 +77,7 @@ func TestParityEndpointRequests(t *testing.T) {
 	}{
 		{"empty", "/parity", 200, `"status":"insufficient_data","required_days":14,"days_collected":0`},
 		{"window null when empty", "/parity?days=7", 200, `"window":null`},
+		{"a shorter window keeps the 14-day gate", "/parity?days=7", 200, `"required_days":14`},
 		{"days zero", "/parity?days=0", 400, "1 to 60"},
 		{"days too large", "/parity?days=61", 400, "1 to 60"},
 		{"days not a number", "/parity?days=two", 400, "1 to 60"},
@@ -88,6 +89,10 @@ func TestParityEndpointRequests(t *testing.T) {
 				t.Fatalf("HTTP %d %s, want %d with %s", response.Code, response.Body, tt.status, tt.want)
 			}
 		})
+	}
+	server.do(request{method: "GET", path: projectPath + "/parity?days=3", cookie: cookie})
+	if server.parity.days != 14 {
+		t.Fatalf("days=3 read %d days of rows", server.parity.days)
 	}
 	if response := server.do(request{method: "GET", path: projectPath + "/parity"}); response.Code != http.StatusUnauthorized {
 		t.Fatalf("signed out: HTTP %d", response.Code)

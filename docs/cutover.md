@@ -102,7 +102,10 @@ The gate passes when the Migration page says **Gate passed**: every top-50 event
 volume over the window) is within ±2% on each of the last 14 consecutive computed days. A day
 with no Path events and Mixpanel events, or the reverse, is out of tolerance. A day the job did not
 compute breaks the run. The page and `GET /api/v1/projects/{id}/parity?days=14` show the same
-result.
+result. `days` can widen the window but never shortens the gate: the API evaluates
+`max(14, days)` days. If the job's newest computation is more than 36 hours old, the page shows
+**Stale** instead of passed or not-enough-data, and the gate is not met until the job runs again;
+a failure stays a failure.
 
 Also check, by hand, before moving on:
 

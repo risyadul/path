@@ -83,7 +83,8 @@ func (a *api) parityReport(w http.ResponseWriter, r *http.Request, _ user, proje
 		}
 		days = n
 	}
-	rows, err := a.parity.ParityRows(r.Context(), projectID, days)
+	// The gate is never shorter than parity.MinGateDays, whatever days asks for.
+	rows, err := a.parity.ParityRows(r.Context(), projectID, parity.GateDays(days))
 	if err != nil {
 		a.writeQueryError(w, r, err)
 		return

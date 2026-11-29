@@ -216,15 +216,16 @@ func TestEvaluateEdges(t *testing.T) {
 			window:    &Window{From: day(1), To: day(14)},
 		},
 		{
+			// A shorter request still evaluates the 14-day gate.
 			name:          "shorter requested window",
 			rows:          append(span("A", 1, 10, constant(100, 50)), span("A", 11, 14, constant(100, 100))...),
 			days:          3,
-			status:        StatusPass,
-			collected:     3,
-			streak:        3,
-			window:        &Window{From: day(12), To: day(14)},
+			status:        StatusFail,
+			collected:     14,
+			streak:        4,
+			window:        &Window{From: day(1), To: day(14)},
 			topEvents:     1,
-			withinOfFirst: true,
+			withinOfFirst: false,
 		},
 		{
 			name: "month boundary",
@@ -232,13 +233,14 @@ func TestEvaluateEdges(t *testing.T) {
 				{Day: "2026-10-31", Event: "A", SourceCount: 10, PathCount: 10, ComputedAt: computedAt},
 				{Day: "2026-11-01", Event: "A", SourceCount: 10, PathCount: 10, ComputedAt: computedAt},
 			},
-			days:          2,
-			status:        StatusPass,
-			collected:     2,
-			streak:        2,
-			window:        &Window{From: "2026-10-31", To: "2026-11-01"},
-			topEvents:     1,
-			withinOfFirst: true,
+			days:      2,
+			status:    StatusInsufficientData,
+			collected: 2,
+			streak:    2,
+			window:    &Window{From: "2026-10-19", To: "2026-11-01"},
+			topEvents: 1,
+			// Within tolerance needs every day of the window.
+			withinOfFirst: false,
 		},
 	}
 	for _, tt := range tests {
@@ -292,12 +294,41 @@ func TestEvaluateTopNAndLists(t *testing.T) {
 
 func TestEvaluateStale(t *testing.T) {
 	rows := span("A", 1, 14, constant(10, 10))
-	if got := Evaluate(rows, 14, computedAt.Add(StaleAfter-time.Minute)); got.Stale {
-		t.Fatal("report is stale before 36 hours")
+	if got := Evaluate(rows, 14, computedAt.Add(StaleAfter-time.Minute)); got.Stale || got.Status != StatusPass {
+		t.Fatalf("before 36 hours: stale %v, status %s", got.Stale, got.Status)
 	}
 	got := Evaluate(rows, 14, computedAt.Add(StaleAfter+time.Minute))
 	if !got.Stale || got.LastComputedAt == nil || !got.LastComputedAt.Equal(computedAt) {
 		t.Fatalf("stale %v, last computed %v", got.Stale, got.LastComputedAt)
+	}
+	// Old passing data must not open the gate.
+	if got.Status != StatusStale {
+		t.Fatalf("stale passing report has status %s", got.Status)
+	}
+	// A failure stays a failure however old it is.
+	failing := span("A", 1, 14, constant(10, 20))
+	if got := Evaluate(failing, 14, computedAt.Add(StaleAfter+time.Minute)); got.Status != StatusFail || !got.Stale {
+		t.Fatalf("stale failing report: status %s, stale %v", got.Status, got.Stale)
+	}
+}
+
+// A shorter window can show recent days but never shortens the gate.
+func TestEvaluateGateIsAtLeastFourteenDays(t *testing.T) {
+	rows := span("A", 1, 14, constant(10, 10))
+	for _, days := range []int{1, 7, 13} {
+		got := Evaluate(rows[7:], days, now)
+		if got.RequiredDays != MinGateDays || got.Status != StatusInsufficientData || got.PassingStreakDays != 7 {
+			t.Fatalf("days=%d: required %d, status %s, streak %d", days, got.RequiredDays, got.Status, got.PassingStreakDays)
+		}
+	}
+	if got := Evaluate(rows, 7, now); got.Status != StatusPass || got.RequiredDays != 14 || got.Window.From != day(1) {
+		t.Fatalf("14 passing days with days=7: %+v", got)
+	}
+	if got := Evaluate(rows, 20, now); got.RequiredDays != 20 || got.Status != StatusInsufficientData {
+		t.Fatalf("days=20: required %d, status %s", got.RequiredDays, got.Status)
+	}
+	if GateDays(3) != 14 || GateDays(30) != 30 {
+		t.Fatal("GateDays")
 	}
 }
 
