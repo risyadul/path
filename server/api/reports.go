@@ -56,6 +56,9 @@ func (in reportInput) validate() (reportInput, error) {
 	if in.Name == "" || utf8.RuneCountInString(in.Name) > maxReportNameLength {
 		return in, invalid("name must be 1 to %d characters.", maxReportNameLength)
 	}
+	if strings.ContainsRune(in.Name, 0) {
+		return in, invalid("name must not contain NUL characters.")
+	}
 	if !slices.Contains(reportKinds, in.Kind) {
 		return in, invalid("kind must be insights, funnels or retention.")
 	}
@@ -66,8 +69,28 @@ func (in reportInput) validate() (reportInput, error) {
 	if len(query) > maxReportQueryBytes {
 		return in, invalid("query must be at most %d bytes.", maxReportQueryBytes)
 	}
+	// Postgres jsonb rejects both, which would otherwise surface as a 500.
+	if !utf8.Valid(query) || jsonHasNUL(query) {
+		return in, invalid("query must be valid UTF-8 without NUL characters.")
+	}
 	in.Query = query
 	return in, nil
+}
+
+// jsonHasNUL reports whether any string or object key in a JSON value
+// decodes to text containing U+0000.
+func jsonHasNUL(raw []byte) bool {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			return false
+		}
+		if text, ok := token.(string); ok && strings.ContainsRune(text, 0) {
+			return true
+		}
+	}
 }
 
 const reportColumns = `id::text, name, kind, definition::text, created_at, updated_at`

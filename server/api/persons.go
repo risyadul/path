@@ -317,7 +317,9 @@ func (a *api) persons(w http.ResponseWriter, r *http.Request, _ user, projectID 
 	}
 	result, err := a.analytics.Persons(r.Context(), projectID, q)
 	if err != nil {
-		a.writeQueryError(w, r, err)
+		// The list scans every event of the project and has no date range to narrow.
+		a.writeQueryErrorMessage(w, r, err,
+			"This project has too many people to list them all yet. Search for a user ID or device ID instead.")
 		return
 	}
 	writeJSON(w, http.StatusOK, result)

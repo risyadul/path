@@ -102,21 +102,28 @@ func writeRequestError(w http.ResponseWriter, err error) {
 // TIMEOUT_EXCEEDED, MEMORY_LIMIT_EXCEEDED, TOO_MANY_ROWS_OR_BYTES.
 var resourceErrorCodes = []string{"Code: 159.", "Code: 241.", "Code: 396."}
 
+const tooExpensiveMessage = "The query needed too much time or memory. Narrow the date range, filters or breakdown."
+
 // writeQueryError reports queries that hit a resource cap as 422 so the user
 // can narrow them, and every other storage failure as 503.
 func (a *api) writeQueryError(w http.ResponseWriter, r *http.Request, err error) {
+	a.writeQueryErrorMessage(w, r, err, tooExpensiveMessage)
+}
+
+// writeQueryErrorMessage is writeQueryError with the 422 message for routes
+// whose users cannot narrow the query by date, filters or breakdown.
+func (a *api) writeQueryErrorMessage(w http.ResponseWriter, r *http.Request, err error, tooExpensive string) {
 	if errors.Is(err, errNotFound) {
 		writeNotFound(w)
 		return
 	}
-	tooExpensive := errors.Is(err, context.DeadlineExceeded) || errors.Is(err, clickhouse.ErrResponseTooLarge)
+	exceeded := errors.Is(err, context.DeadlineExceeded) || errors.Is(err, clickhouse.ErrResponseTooLarge)
 	for _, code := range resourceErrorCodes {
-		tooExpensive = tooExpensive || strings.Contains(err.Error(), code)
+		exceeded = exceeded || strings.Contains(err.Error(), code)
 	}
-	if tooExpensive && r.Context().Err() == nil {
+	if exceeded && r.Context().Err() == nil {
 		a.logger.Warn("query exceeded limits", "route", r.Pattern, "error", err)
-		writeError(w, http.StatusUnprocessableEntity, "query_too_expensive",
-			"The query needed too much time or memory. Narrow the date range, filters or breakdown.")
+		writeError(w, http.StatusUnprocessableEntity, "query_too_expensive", tooExpensive)
 		return
 	}
 	writeUnavailable(w, a.logger, r, err)

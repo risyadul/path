@@ -121,6 +121,18 @@ func TestAnalyticsQueryErrors(t *testing.T) {
 	}
 }
 
+func TestPersonsTooExpensiveMessage(t *testing.T) {
+	server := newTestServer(t)
+	server.analytics.failErr = errors.New("ClickHouse returned HTTP 500: Code: 241. DB::Exception: Memory limit exceeded")
+	response := server.do(request{method: "GET", path: projectPath + "/persons", cookie: server.login(t)})
+	var failure apiError
+	if err := json.Unmarshal(response.Body.Bytes(), &failure); err != nil || response.Code != http.StatusUnprocessableEntity ||
+		failure.Code != "query_too_expensive" || !strings.Contains(failure.Message, "too many people") ||
+		strings.Contains(failure.Message, "date range") {
+		t.Fatalf("got HTTP %d %s", response.Code, response.Body)
+	}
+}
+
 func TestSavedReportsEndpoints(t *testing.T) {
 	server := newTestServer(t)
 	cookie := server.login(t)
@@ -144,6 +156,13 @@ func TestSavedReportsEndpoints(t *testing.T) {
 		{"invalid kind", "POST", reports, `{"name":"x","kind":"heatmaps","query":{}}`, true, 400},
 		{"query not an object", "POST", reports, `{"name":"x","kind":"insights","query":"day"}`, true, 400},
 		{"create without CSRF", "POST", reports, `{"name":"x","kind":"insights","query":{}}`, false, 403},
+		// Postgres text and jsonb cannot hold NUL or invalid UTF-8.
+		{"NUL in name", "POST", reports, `{"name":"a\u0000b","kind":"insights","query":{}}`, true, 400},
+		{"NUL in query value", "POST", reports, `{"name":"x","kind":"insights","query":{"a":["\u0000"]}}`, true, 400},
+		{"NUL in query key", "POST", reports, `{"name":"x","kind":"insights","query":{"\u0000":1}}`, true, 400},
+		{"invalid UTF-8 in query", "POST", reports, "{\"name\":\"x\",\"kind\":\"insights\",\"query\":{\"a\":\"\xff\"}}", true, 400},
+		{"escaped backslash before u0000", "POST", reports, `{"name":"x","kind":"insights","query":{"a":"\\u0000"}}`, true, 201},
+		{"NUL in update", "PUT", reports + "/" + report.ID, `{"name":"x","kind":"insights","query":{"a":"\u0000"}}`, true, 400},
 		{"update", "PUT", reports + "/" + report.ID, `{"name":"Renamed","kind":"funnels","query":{}}`, true, 200},
 		{"update unknown", "PUT", reports + "/" + testPersonID, `{"name":"x","kind":"funnels","query":{}}`, true, 404},
 		{"update invalid ID", "PUT", reports + "/nope", `{"name":"x","kind":"funnels","query":{}}`, true, 404},
