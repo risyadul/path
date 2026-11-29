@@ -4,7 +4,7 @@
 | --- | --- |
 | `path-core` | Public `Path` API, event queue, uploader, remote config, kill switch and the main-thread budget meter |
 | `path-autocapture` | Tap, screen and OkHttp network-error autocapture for Views, Activities and Fragments |
-| `path-replay` | Masked-screenshot session replay with touch trail, screen and event markers (API 26+) |
+| `path-replay` | Masked-screenshot session replay with touch trail, screen and event markers (API 34+) |
 | `path-compose` | Compose tap capture, `Modifier.pathId`/`pathMask` and Navigation screens; Compose and Navigation are compile-only |
 | `sample` | View-based app; its `withPath` flavor depends on all four SDK modules and sends events to a local collector, its `withoutPath` flavor has no SDK |
 | `benchmark` | Cold-start and scroll frame-timing Macrobenchmarks for both sample flavors |
@@ -120,18 +120,19 @@ and remote config stop it. There is no Gradle plugin, no bytecode rewriting and 
 - **Taps.** Each window's `Window.Callback` is wrapped once: Activities through
   `ActivityLifecycleCallbacks`, DialogFragments through `FragmentLifecycleCallbacks`, and other
   dialogs on API 29+ through the public `WindowInspector` (their `Window` comes from one hidden
-  `DecorView` field; if that read fails, such dialogs are skipped). The app's callback always runs
+  `DecorView` field; after the first failed read, such dialogs are skipped for the process). The app's callback always runs
   first. A gesture is a tap when it stays within the touch slop with one pointer; held past the
   long-press timeout it is a long press (`$tap` / `$long_press` events, `type: autocapture`).
 - **Element.** The hit test walks one branch from the root to the deepest visible view, then the
   tap is attributed to the nearest enabled clickable ancestor (or an `AdapterView` row with an item
   listener). Only that target and its ancestors are read: class, resource id, `contentDescription`
   (≤ 64 code points), the index in the parent and text of the first four nodes. Children are
-  never visited. `EditText`, password fields and anything inside `pathMask()` never have their text
-  or labels read. `selector` is `[root]>Class:eq(i)#resEntry>…` (≤ 255 code points, cut from the
+  never visited. `EditText`, password fields, anything inside `pathMask()` and every node of a tap
+  on a `FLAG_SECURE` window never have their text or labels read. `selector` is `[root]>Class:eq(i)#resEntry>…` (≤ 255 code points, cut from the
   root side), `nodes` lists the target first (≤ 30), `path_id` is the nearest `pathId()`, and
-  position and bounds are in dp. In Compose roots the same model comes from the merged semantics
-  tree (`Compose:<Role>` nodes, `testTag` as the resource id).
+  position and bounds are in dp. In Compose roots the same model comes from the unmerged semantics
+  tree: each node reports only its own text and content description, never its children's
+  (`Compose:<Role>` nodes, `testTag` as the resource id).
 - **Frustration.** `$rage_tap` is `"true"` when at least 3 taps land within 1 s and 30 dp;
   `$dead_tap` is `"true"` when no clickable view or semantics node was hit.
 - **Screens.** Activity and androidx Fragment resumes propose a screen; only the last proposal in
@@ -162,9 +163,13 @@ view.pathUnmask()             // show safe content; pathMask() hides more
 ```
 
 - **When it records.** Replay consent and analytics consent are both given, `/v1/config` has
-  `replay.enabled`, the session is sampled (sticky: the first 8 bytes of SHA-256(session_id) as a
-  fraction of 2^64 below `sample_rate`), the network is Wi-Fi or Ethernet unless
-  `cellular_allowed`, the kill switch is off and the device runs API 26+.
+  `replay.enabled`, the session is sampled (sticky: the first 8 bytes of
+  SHA-256(lowercase(session_id)) as a fraction of 2^64 below `sample_rate`), the network is Wi-Fi
+  or Ethernet (cellular and `other` only with `cellular_allowed`; offline or unknown never), the
+  kill switch is off and the device runs API 34+. Before API 34 `PixelCopy` reads pixels back on
+  the calling thread, so `PathReplay.install` does nothing there and `stats()` reports
+  `unsupported_api`. After replay opt-out or a kill switch the draw, layout and scroll listeners
+  are removed.
 - **Capture.** Per root window an `OnDrawListener` only bumps a counter. At most `max_fps` times a
   second (default 1) the replay thread arms one `MessageQueue.IdleHandler`; on idle it skips when
   the last frame was slow (FrameMetrics, delivered off the main thread) or the shared 2% budget is
@@ -172,18 +177,26 @@ view.pathUnmask()             // show safe content; pathMask() hides more
   `PixelCopy` into a pooled bitmap scaled to ≤ 360 px wide. A frame is dropped when anything drew
   between the walk and the copy. Masking, deduplication, WebP encoding (lossy on API 30+),
   chunking, storage and upload run on background threads. `FLAG_SECURE` windows are never copied;
-  they leave a frame record with no image.
+  they leave a frame record with no image, record no touches, and their taps carry no text or
+  labels.
 - **Masking.** Text, inputs, images, WebView, SurfaceView, TextureView and Compose roots are painted
   over with one solid block per view. A view's own `pathUnmask()`/`pathMask()` (or the tags
   `"path:unmask"`/`"path:mask"`) or remote rule beats its parent's; mask beats unmask on the same
-  view; inputs are unmasked only by a decision on the input itself and password fields never.
+  view; inputs and opaque views (WebView, video surfaces, Compose roots) are unmasked only by a
+  decision on that view itself, never an inherited one, and password fields never. App and
+  third-party classes that override `onDraw`/`dispatchDraw` and views with bitmap backgrounds are
+  masked unless unmasked; a group masked on itself is painted as one block unless a descendant is
+  unmasked; content inside rotated or scaled views is masked by their transformed bounds.
   Remote `masking_rules` follow the fail-closed reader in `spec/README.md`.
 - **Wire and upload.** `ReplayChunk` protobuf (`spec/replay/v1/replay.proto`, hand-written
   encoder) gzipped to `POST /v1/replay`, closed at ~60 KiB, 30 s, app background or session change.
-  Chunks wait in `noBackupFilesDir/path-replay/queue` (≤ 20 MB, oldest dropped). Responses follow
-  path-core's rules: 401/403/404/407 pause, other 4xx drop, 408/429/5xx retry with jitter.
+  Chunks wait in `noBackupFilesDir/path-replay/queue` (≤ 20 MB and ≤ 7 days, oldest dropped).
+  Consent is checked again right before each upload. Responses follow path-core's rules:
+  401/403/404/407 pause, other 4xx drop, 408/429/5xx retry with jitter. A disk error turns replay
+  off for the session only; it never trips the SDK kill switch.
 - **Self-protection.** Three captures over 4 ms, three rolling-budget overruns or three janky frames
-  overlapping a capture turn replay off for the rest of the session.
+  overlapping a capture turn replay off for the process; the verdict is stored per app build for
+  7 days, so later sessions and launches start with replay off.
 
 ## Build and test
 
