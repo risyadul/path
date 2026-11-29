@@ -1,5 +1,5 @@
-SELECT bd, toFloat64(count()) AS value, count() AS events
-FROM (SELECT '' AS bd, pid
+SELECT k_set, k_val, k_other, toFloat64(count()) AS value, count() AS events
+FROM (SELECT toUInt8(0) AS k_other, toUInt8(0) AS k_set, '' AS k_val, pid
 	FROM (SELECT d.ts AS ts, if(o.canonical = toUUID('00000000-0000-0000-0000-000000000000'), d.raw_pid, o.canonical) AS pid
 	FROM (SELECT timestamp AS ts, person_id AS raw_pid
 		FROM path.events FINAL
@@ -12,7 +12,7 @@ FROM (SELECT '' AS bd, pid
 	FROM path.person_overrides
 	WHERE project_id = {project_id:UUID}
 	GROUP BY person_id) AS o ON d.raw_pid = o.person_id))
-GROUP BY bd
+GROUP BY k_set, k_val, k_other
 FORMAT JSONEachRow
 
 -- params:

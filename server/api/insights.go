@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -25,11 +26,16 @@ type insightsPoint struct {
 }
 
 type insightsSeriesResult struct {
-	Label          string          `json:"label"`
-	Event          string          `json:"event"`
-	DefinedEventID *string         `json:"defined_event_id,omitempty"`
-	Measure        string          `json:"measure"`
+	// SeriesIndex is the position of the requested series this result answers.
+	SeriesIndex    int     `json:"series_index"`
+	Label          string  `json:"label"`
+	Event          string  `json:"event"`
+	DefinedEventID *string `json:"defined_event_id,omitempty"`
+	Measure        string  `json:"measure"`
+	// BreakdownValue is null without a breakdown, for events without the
+	// key, and for the bucket of values outside the top ten (IsOther).
 	BreakdownValue *string         `json:"breakdown_value"`
+	IsOther        bool            `json:"is_other,omitempty"`
 	Total          float64         `json:"total"`
 	Points         []insightsPoint `json:"points"`
 }
@@ -37,6 +43,25 @@ type insightsSeriesResult struct {
 type insightsResponse struct {
 	Series  []insightsSeriesResult  `json:"series"`
 	Compare *[]insightsSeriesResult `json:"compare"`
+}
+
+// topValues are the breakdown values that get their own series; every other
+// value, and events without the key unless unset is true, fall into one
+// "other values" series.
+type topValues struct {
+	values []string
+	unset  bool
+}
+
+// breakdownKey identifies one series of a breakdown.
+type breakdownKey struct {
+	Set   uint8  `json:"k_set"`
+	Val   string `json:"k_val"`
+	Other uint8  `json:"k_other"`
+}
+
+func (k breakdownKey) less(o breakdownKey) int {
+	return cmp.Or(cmp.Compare(k.Other, o.Other), cmp.Compare(o.Set, k.Set), cmp.Compare(k.Val, o.Val))
 }
 
 type insightsBucket struct {
@@ -74,36 +99,55 @@ type insightsSQL struct {
 	params map[string]string
 }
 
+// buildTopValuesSQL lists the most frequent breakdown keys of one series
+// over rng, which is always the current range: the previous range of a
+// comparison reuses them so both periods split events the same way.
+func buildTopValuesSQL(projectID string, q insightsQuery, series insightsSeries, rng dateRange) (string, map[string]string) {
+	p := newSQLParams(projectID)
+	where := []string{series.ref.sql(p), p.filtersSQL(q.Filters), p.filtersSQL(series.Filters)}
+	source := p.resolvedEvents(rng.from, rng.end, where, p.breakdownColumns(q.Breakdown))
+	sql := `SELECT bd_set, bd_val
+FROM (` + source + `)
+GROUP BY bd_set, bd_val
+ORDER BY count() DESC, bd_set DESC, bd_val ASC
+LIMIT ` + strconv.Itoa(maxBreakdownValues) + `
+FORMAT JSONEachRow`
+	return sql, p.values
+}
+
 // buildInsightsSQL returns the dense time series and the per-breakdown totals
 // for one series over rng. Totals are computed separately because uniques over
-// the range are not the sum of per-bucket uniques.
-func buildInsightsSQL(projectID string, q insightsQuery, series insightsSeries, rng dateRange) insightsSQL {
+// the range are not the sum of per-bucket uniques. top is nil without a breakdown.
+func buildInsightsSQL(projectID string, q insightsQuery, series insightsSeries, rng dateRange, top *topValues) insightsSQL {
 	p := newSQLParams(projectID)
 	where := []string{series.ref.sql(p), p.filtersSQL(q.Filters), p.filtersSQL(series.Filters)}
 	var extra []sourceColumn
-	bd := "''"
-	if q.Breakdown != nil {
-		extra = append(extra, sourceColumn{"bd_raw", p.valueExpr(q.Breakdown.Kind, q.Breakdown.Key)})
+	key := "toUInt8(0) AS k_other, toUInt8(0) AS k_set, '' AS k_val"
+	if top != nil {
+		extra = p.breakdownColumns(q.Breakdown)
+		unset := "0"
+		if top.unset {
+			unset = "1"
+		}
+		key = "toUInt8(if(bd_set = 1, NOT has(" + p.stringArray(top.values) + ", bd_val), " +
+			p.named("top_unset", "UInt8", unset) + " = 0)) AS k_other, if(k_other = 1, 0, bd_set) AS k_set, if(k_other = 1, '', bd_val) AS k_val"
 	}
 	source := p.resolvedEvents(rng.from, rng.end, where, extra)
-	if q.Breakdown != nil {
-		bd = topValuesSQL(source)
-	}
 	bucket := insightsBuckets[q.Granularity]
 	measure := insightsMeasures[series.Measure]
 	fillFrom := p.named("fill_from", "String", chTime(bucket.first(rng.from))[:19])
 	fillTo := p.named("fill_to", "String", chTime(rng.end)[:19])
 
-	points := `SELECT bd, bucket, ` + measure + ` AS value
-FROM (SELECT ` + bd + ` AS bd, ` + bucket.expr + ` AS bucket, pid
+	points := `SELECT k_set, k_val, k_other, bucket, ` + measure + ` AS value
+FROM (SELECT ` + key + `, ` + bucket.expr + ` AS bucket, pid
 	FROM (` + source + `))
-GROUP BY bd, bucket
-ORDER BY bd ASC, bucket ASC WITH FILL FROM toDateTime(` + fillFrom + `, 'UTC') TO toDateTime(` + fillTo + `, 'UTC') STEP ` + bucket.step + `
+GROUP BY k_set, k_val, k_other, bucket
+ORDER BY k_set ASC, k_val ASC, k_other ASC, bucket ASC WITH FILL FROM toDateTime(` + fillFrom + `, 'UTC') TO toDateTime(` + fillTo + `, 'UTC') STEP ` + bucket.step + `
 FORMAT JSONEachRow`
-	totals := `SELECT bd, ` + measure + ` AS value, count() AS events
-FROM (SELECT ` + bd + ` AS bd, pid
+	totals := `SELECT k_set, k_val, k_other, ` + measure + ` AS value, count() AS events
+FROM (SELECT ` + key + `, pid
 	FROM (` + source + `))
-GROUP BY bd
+GROUP BY k_set, k_val, k_other
 FORMAT JSONEachRow`
 	return insightsSQL{points: points, totals: totals, params: p.values}
 }
@@ -111,6 +155,22 @@ FORMAT JSONEachRow`
 func (s clickHouseAnalytics) Insights(ctx context.Context, projectID string, q insightsQuery) (insightsResponse, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
+	tops := make([]*topValues, len(q.Series))
+	if q.Breakdown != nil {
+		group, groupCtx := errgroup.WithContext(ctx)
+		group.SetLimit(insightsConcurrency)
+		for i, series := range q.Series {
+			group.Go(func() error {
+				top, err := s.insightsTopValues(groupCtx, projectID, q, series)
+				tops[i] = top
+				return err
+			})
+		}
+		if err := group.Wait(); err != nil {
+			return insightsResponse{}, err
+		}
+	}
+
 	ranges := []dateRange{q.rng}
 	if q.Compare {
 		ranges = append(ranges, q.rng.previous())
@@ -119,9 +179,9 @@ func (s clickHouseAnalytics) Insights(ctx context.Context, projectID string, q i
 	group, groupCtx := errgroup.WithContext(ctx)
 	group.SetLimit(insightsConcurrency)
 	for r, rng := range ranges {
-		for i, series := range q.Series {
+		for i := range q.Series {
 			group.Go(func() error {
-				result, err := s.insightsSeries(groupCtx, projectID, q, series, rng)
+				result, err := s.insightsSeries(groupCtx, projectID, q, i, rng, tops[i])
 				results[r*len(q.Series)+i] = result
 				return err
 			})
@@ -130,23 +190,55 @@ func (s clickHouseAnalytics) Insights(ctx context.Context, projectID string, q i
 	if err := group.Wait(); err != nil {
 		return insightsResponse{}, err
 	}
-	response := insightsResponse{Series: slices.Concat(results[:len(q.Series)]...)}
+	response := insightsResponse{Series: concatSeries(results[:len(q.Series)])}
 	if q.Compare {
-		compare := slices.Concat(results[len(q.Series):]...)
+		compare := concatSeries(results[len(q.Series):])
 		response.Compare = &compare
 	}
 	return response, nil
 }
 
-func (s clickHouseAnalytics) insightsSeries(ctx context.Context, projectID string, q insightsQuery, series insightsSeries, rng dateRange) ([]insightsSeriesResult, error) {
-	built := buildInsightsSQL(projectID, q, series, rng)
+// concatSeries joins per-series results into a JSON array, [] rather than
+// null when a breakdown left no series with events.
+func concatSeries(results [][]insightsSeriesResult) []insightsSeriesResult {
+	return append([]insightsSeriesResult{}, slices.Concat(results...)...)
+}
+
+func (s clickHouseAnalytics) insightsTopValues(ctx context.Context, projectID string, q insightsQuery, series insightsSeries) (*topValues, error) {
+	sql, params := buildTopValuesSQL(projectID, q, series, q.rng)
+	top := &topValues{values: []string{}}
+	err := s.read(ctx, sql, params, maxBreakdownValues, func(raw json.RawMessage) error {
+		var row struct {
+			Set   uint8  `json:"bd_set"`
+			Value string `json:"bd_val"`
+		}
+		if err := json.Unmarshal(raw, &row); err != nil {
+			return fmt.Errorf("decode breakdown value: %w", err)
+		}
+		if row.Set == 0 {
+			top.unset = true
+		} else {
+			top.values = append(top.values, row.Value)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("query breakdown values: %w", err)
+	}
+	return top, nil
+}
+
+func (s clickHouseAnalytics) insightsSeries(ctx context.Context, projectID string, q insightsQuery, index int,
+	rng dateRange, top *topValues) ([]insightsSeriesResult, error) {
+	series := q.Series[index]
+	built := buildInsightsSQL(projectID, q, series, rng, top)
 	type totalRow struct {
-		BD     string  `json:"bd"`
+		breakdownKey
 		Value  float64 `json:"value"`
 		Events uint64  `json:"events"`
 	}
 	var totals []totalRow
-	err := s.read(ctx, built.totals, built.params, maxBreakdownValues+1, func(raw json.RawMessage) error {
+	err := s.read(ctx, built.totals, built.params, maxBreakdownValues+2, func(raw json.RawMessage) error {
 		var row totalRow
 		if err := json.Unmarshal(raw, &row); err != nil {
 			return fmt.Errorf("decode insights total: %w", err)
@@ -163,56 +255,66 @@ func (s clickHouseAnalytics) insightsSeries(ctx context.Context, projectID strin
 	for t := bucket.first(rng.from); t.Before(rng.end); t = bucket.next(t) {
 		grid = append(grid, t.Format(isoSecond))
 	}
-	points := map[string]map[string]float64{}
+	points := map[breakdownKey]map[string]float64{}
 	err = s.read(ctx, built.points, built.params, insightsMaxRows, func(raw json.RawMessage) error {
 		var row struct {
-			BD     string  `json:"bd"`
+			breakdownKey
 			Bucket string  `json:"bucket"`
 			Value  float64 `json:"value"`
 		}
 		if err := json.Unmarshal(raw, &row); err != nil {
 			return fmt.Errorf("decode insights point: %w", err)
 		}
-		if points[row.BD] == nil {
-			points[row.BD] = map[string]float64{}
+		if points[row.breakdownKey] == nil {
+			points[row.breakdownKey] = map[string]float64{}
 		}
-		points[row.BD][row.Bucket] = row.Value
+		points[row.breakdownKey][row.Bucket] = row.Value
 		return nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("query insights points: %w", err)
 	}
 
-	if q.Breakdown == nil && len(totals) == 0 {
+	// Without a breakdown every series answers, even without events; with
+	// one, only keys that had events in rng do.
+	if top == nil && len(totals) == 0 {
 		totals = []totalRow{{}}
 	}
-	// Largest breakdown values first; $other always last.
+	// Largest breakdown values first; other values always last.
 	slices.SortFunc(totals, func(a, b totalRow) int {
-		if (a.BD == otherBreakdownValue) != (b.BD == otherBreakdownValue) {
-			if a.BD == otherBreakdownValue {
-				return 1
-			}
-			return -1
-		}
-		return cmp.Or(cmp.Compare(b.Events, a.Events), cmp.Compare(a.BD, b.BD))
+		return cmp.Or(cmp.Compare(a.Other, b.Other), cmp.Compare(b.Events, a.Events), a.less(b.breakdownKey))
 	})
 	results := make([]insightsSeriesResult, 0, len(totals))
 	for _, total := range totals {
 		name := series.ref.name()
-		result := insightsSeriesResult{Label: name, Event: name, DefinedEventID: series.ref.definedEventID(),
+		result := insightsSeriesResult{SeriesIndex: index, Label: name, Event: name, DefinedEventID: series.ref.definedEventID(),
 			Measure: series.Measure, Total: total.Value, Points: make([]insightsPoint, len(grid))}
-		if q.Breakdown != nil {
-			value := total.BD
-			if value == "" {
-				value = noneBreakdownValue
+		if top != nil {
+			result.Label = name + " · " + breakdownLabel(total.breakdownKey)
+			switch {
+			case total.Other == 1:
+				result.IsOther = true
+			case total.Set == 1:
+				value := total.Val
+				result.BreakdownValue = &value
 			}
-			result.BreakdownValue = &value
-			result.Label = name + " · " + value
 		}
 		for i, t := range grid {
-			result.Points[i] = insightsPoint{T: t, V: points[total.BD][t]}
+			result.Points[i] = insightsPoint{T: t, V: points[total.breakdownKey][t]}
 		}
 		results = append(results, result)
 	}
 	return results, nil
+}
+
+// breakdownLabel names a breakdown series for humans.
+func breakdownLabel(k breakdownKey) string {
+	switch {
+	case k.Other == 1:
+		return "Other values"
+	case k.Set == 0:
+		return "(not set)"
+	default:
+		return k.Val
+	}
 }

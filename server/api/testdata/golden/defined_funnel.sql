@@ -1,15 +1,17 @@
-SELECT bd, [countIf(level >= 1), countIf(level >= 2)] AS counts,
+SELECT k_set, k_val, k_other, [countIf(level >= 1), countIf(level >= 2)] AS counts,
 	[NULL, if(countIf(level >= 2) = 0, NULL, quantileExactInclusiveIf(0.5)(toFloat64(chain[2] - chain[1]) / 1000, level >= 2))] AS medians
-FROM (SELECT bd_first AS bd, level, arrayFold((acc, e) -> if(length(acc[2]) > 0, acc,
-		if(e.2 = 1, arrayMap((slot, i) -> if(i = 1, [e.1], slot), acc, arrayEnumerate(acc)),
-		if(length(acc[e.2 - 1]) > 0 AND e.1 <= acc[e.2 - 1][1] + {window_ms:UInt64},
-			arrayMap((slot, i) -> if(i = e.2, arrayPushBack(acc[e.2 - 1], e.1), slot), acc, arrayEnumerate(acc)),
-			acc))),
-		step_events, arrayResize([emptyArrayUInt64()], 2))[level] AS chain
-	FROM (SELECT pid, '' AS bd_first,
-		windowFunnel({window_ms:UInt64})(ms, c1 = 1, c2 = 1) AS level,
-		arraySort(arrayFlatten(groupArray(arrayMap(s -> (ms, s), arrayFilter(s -> s > 0, [if(c1 = 1, 1, 0), if(c2 = 1, 2, 0)]))))) AS step_events
-	FROM (SELECT pid, toUInt64(toUnixTimestamp64Milli(ts)) AS ms, c1, c2 FROM (SELECT d.ts AS ts, if(o.canonical = toUUID('00000000-0000-0000-0000-000000000000'), d.raw_pid, o.canonical) AS pid, d.c1 AS c1, d.c2 AS c2
+FROM (SELECT toUInt8(0) AS k_other, toUInt8(0) AS k_set, '' AS k_val, level, chains[level] AS chain
+	FROM (SELECT bd_first, chains, arrayCount(c -> notEmpty(c), chains) AS level
+		FROM (SELECT bd_first, arrayFold((acc, r) -> if(notEmpty(acc[2]), acc,
+		arrayFold((a, s) -> if(s = 1, arrayMap((slot, i) -> if(i = 1, [r.1], slot), a, arrayEnumerate(a)),
+			if(notEmpty(a[s - 1]) AND r.1 <= a[s - 1][1] + {window_ms:UInt64},
+				arrayMap((slot, i) -> if(i = s, arrayPushBack(a[s - 1], r.1), slot), a, arrayEnumerate(a)),
+				a)),
+			r.3, acc)),
+		rows, arrayResize([emptyArrayUInt64()], 2)) AS chains
+			FROM (SELECT pid, (toUInt8(0), '') AS bd_first,
+		arraySort(groupArrayIf((ms, arrayMin(step_list), step_list), notEmpty(step_list))) AS rows
+	FROM (SELECT pid, toUInt64(toUnixTimestamp64Milli(ts)) AS ms, c1, arrayFilter(s -> s > 0, [if(c2 = 1, 2, 0), if(c1 = 1, 1, 0)]) AS step_list FROM (SELECT d.ts AS ts, if(o.canonical = toUUID('00000000-0000-0000-0000-000000000000'), d.raw_pid, o.canonical) AS pid, d.c1 AS c1, d.c2 AS c2
 	FROM (SELECT timestamp AS ts, person_id AS raw_pid, toUInt8(event = {p1:String} AND timestamp < {p0:DateTime64(3, 'UTC')}) AS c1, toUInt8(((event = {p2:String}) AND (screen_name = {p3:String}) AND (match(element_selector, {p4:String})))) AS c2
 		FROM path.events FINAL
 		WHERE project_id = {project_id:UUID}
@@ -21,9 +23,9 @@ FROM (SELECT bd_first AS bd, level, arrayFold((acc, e) -> if(length(acc[2]) > 0,
 	WHERE project_id = {project_id:UUID}
 	GROUP BY person_id) AS o ON d.raw_pid = o.person_id))
 	GROUP BY pid
-	HAVING level > 0))
-GROUP BY bd
-ORDER BY counts[1] DESC, bd ASC
+	HAVING max(c1) = 1))))
+GROUP BY k_set, k_val, k_other
+ORDER BY k_other ASC, counts[1] DESC, k_set DESC, k_val ASC
 FORMAT JSONEachRow
 
 -- params:

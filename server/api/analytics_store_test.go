@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -51,18 +53,58 @@ func (r *lockedReader) ReadRows(ctx context.Context, q clickhouse.ReadQuery, row
 	return nil
 }
 
+// funcReader answers each query with rows chosen by fn, for tests that need
+// to tell the two ranges of a comparison apart.
+type funcReader struct {
+	mu      sync.Mutex
+	fn      func(clickhouse.ReadQuery) []string
+	queries []clickhouse.ReadQuery
+}
+
+func (r *funcReader) ReadRows(_ context.Context, q clickhouse.ReadQuery, row func(json.RawMessage) error) error {
+	r.mu.Lock()
+	r.queries = append(r.queries, q)
+	rows := r.fn(q)
+	r.mu.Unlock()
+	for _, line := range rows {
+		if err := row(json.RawMessage(line)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+const (
+	topValuesFragment = "ORDER BY count() DESC, bd_set DESC"
+	pointsFragment    = "GROUP BY k_set, k_val, k_other, bucket"
+	totalsFragment    = "GROUP BY k_set, k_val, k_other\nFORMAT"
+)
+
 func TestInsightsStoreDensifiesAndOrders(t *testing.T) {
-	reader := &lockedReader{results: []sqlResult{
-		{"GROUP BY bd, bucket", []string{
-			`{"bd":"free","bucket":"2026-11-03T00:00:00Z","value":2}`,
-			`{"bd":"$other","bucket":"2026-11-02T00:00:00Z","value":1}`,
-			`{"bd":"","bucket":"2026-11-02T00:00:00Z","value":4}`,
-			`{"bd":"pro","bucket":"2026-11-02T00:00:00Z","value":5}`,
-		}},
-		{"GROUP BY bd\nFORMAT", []string{
-			`{"bd":"free","value":2,"events":2}`, `{"bd":"$other","value":1,"events":9}`,
-			`{"bd":"pro","value":5,"events":5}`, `{"bd":"","value":4,"events":4}`,
-		}},
+	const previousStart = "2026-10-30 00:00:00.000"
+	reader := &funcReader{fn: func(q clickhouse.ReadQuery) []string {
+		inCurrent := !slices.Contains(slices.Collect(maps.Values(q.Params)), previousStart)
+		switch {
+		case strings.Contains(q.SQL, topValuesFragment):
+			// A real value that looks like the old sentinels must stay a value.
+			return []string{`{"bd_set":1,"bd_val":"pro"}`, `{"bd_set":0,"bd_val":""}`, `{"bd_set":1,"bd_val":"$other"}`}
+		case strings.Contains(q.SQL, pointsFragment) && inCurrent:
+			return []string{
+				`{"k_set":1,"k_val":"$other","k_other":0,"bucket":"2026-11-03T00:00:00Z","value":2}`,
+				`{"k_set":0,"k_val":"","k_other":1,"bucket":"2026-11-02T00:00:00Z","value":1}`,
+				`{"k_set":0,"k_val":"","k_other":0,"bucket":"2026-11-02T00:00:00Z","value":4}`,
+				`{"k_set":1,"k_val":"pro","k_other":0,"bucket":"2026-11-02T00:00:00Z","value":5}`,
+			}
+		case strings.Contains(q.SQL, totalsFragment) && inCurrent:
+			return []string{
+				`{"k_set":1,"k_val":"$other","k_other":0,"value":2,"events":2}`, `{"k_set":0,"k_val":"","k_other":1,"value":1,"events":9}`,
+				`{"k_set":1,"k_val":"pro","k_other":0,"value":5,"events":5}`, `{"k_set":0,"k_val":"","k_other":0,"value":4,"events":4}`,
+			}
+		case strings.Contains(q.SQL, totalsFragment):
+			// The previous period only saw "pro".
+			return []string{`{"k_set":1,"k_val":"pro","k_other":0,"value":3,"events":3}`}
+		}
+		return nil
 	}}
 	q, err := insightsRequest{DateFrom: "2026-11-02", DateTo: "2026-11-04", Granularity: granularityDay, Compare: true,
 		Series:    []insightsSeries{{Event: "Order Created", Measure: measureTotal}},
@@ -76,21 +118,78 @@ func TestInsightsStoreDensifiesAndOrders(t *testing.T) {
 	}
 	var order []string
 	for _, s := range result.Series {
-		order = append(order, *s.BreakdownValue)
+		label := "null"
+		if s.BreakdownValue != nil {
+			label = *s.BreakdownValue
+		}
+		if s.IsOther {
+			label += "+other"
+		}
+		order = append(order, label)
 	}
-	if strings.Join(order, ",") != "pro,$none,free,$other" {
-		t.Fatalf("breakdown order %v: want largest first, $other last, empty as $none", order)
+	if strings.Join(order, ",") != "pro,null,$other,null+other" {
+		t.Fatalf("breakdown order %v: want largest first, other values last, missing values as null", order)
 	}
 	pro := result.Series[0]
-	if pro.Label != "Order Created · pro" || pro.Total != 5 || len(pro.Points) != 3 ||
+	if pro.Label != "Order Created · pro" || pro.Total != 5 || len(pro.Points) != 3 || pro.SeriesIndex != 0 ||
 		pro.Points[0] != (insightsPoint{"2026-11-02T00:00:00Z", 5}) || pro.Points[2] != (insightsPoint{"2026-11-04T00:00:00Z", 0}) {
 		t.Fatalf("pro series %+v", pro)
 	}
-	if result.Compare == nil || len(*result.Compare) != 4 || (*result.Compare)[0].Points[0].T != "2026-10-30T00:00:00Z" {
+	if result.Series[1].Label != "Order Created · (not set)" || result.Series[3].Label != "Order Created · Other values" {
+		t.Fatalf("labels %q, %q", result.Series[1].Label, result.Series[3].Label)
+	}
+	if result.Compare == nil || len(*result.Compare) != 1 || *(*result.Compare)[0].BreakdownValue != "pro" ||
+		(*result.Compare)[0].Total != 3 || (*result.Compare)[0].Points[0].T != "2026-10-30T00:00:00Z" {
 		t.Fatalf("compare %+v", result.Compare)
 	}
-	if len(reader.queries) != 4 {
-		t.Fatalf("ran %d queries, want points and totals for each period", len(reader.queries))
+	// One top-values query, then points and totals for each period, all
+	// splitting by the current period's top values.
+	var tops []string
+	for _, query := range reader.queries {
+		if strings.Contains(query.SQL, topValuesFragment) {
+			if slices.Contains(slices.Collect(maps.Values(query.Params)), previousStart) {
+				t.Fatal("top values read from the previous period")
+			}
+			continue
+		}
+		tops = append(tops, topValuesBound(query.SQL, query.Params)+"/"+query.Params["top_unset"])
+	}
+	distinct := slices.Compact(slices.Clone(tops))
+	if len(reader.queries) != 5 || len(tops) != 4 || len(distinct) != 1 || distinct[0] != "pro,$other/1" {
+		t.Fatalf("ran %d queries with top values %v", len(reader.queries), tops)
+	}
+}
+
+func TestInsightsStoreEmptyComparison(t *testing.T) {
+	request := insightsRequest{DateFrom: "2026-11-02", DateTo: "2026-11-15", Granularity: granularityWeek, Compare: true,
+		Series: []insightsSeries{{Event: "Order Created", Measure: measureUniques}}}
+	empty := `{"series_index":0,"label":"Order Created","event":"Order Created","measure":"uniques","breakdown_value":null,"total":0,"points":[`
+	tests := []struct {
+		name      string
+		breakdown *breakdown
+		want      string
+	}{
+		// Without a breakdown both periods repeat every series, zero-filled.
+		{"plain", nil, `{"series":[` + empty + `{"t":"2026-11-02T00:00:00Z","v":0},{"t":"2026-11-09T00:00:00Z","v":0}]}],` +
+			`"compare":[` + empty + `{"t":"2026-10-19T00:00:00Z","v":0},{"t":"2026-10-26T00:00:00Z","v":0}]}]}`},
+		// With one, only keys with events answer, and compare is [] rather than null.
+		{"breakdown", &breakdown{Kind: filterKindProperty, Key: "plan"}, `{"series":[],"compare":[]}`},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			request.Breakdown = test.breakdown
+			q, err := request.validate()
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := clickHouseAnalytics{client: &lockedReader{}}.Insights(t.Context(), testProjectID, q)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := json.Marshal(result); string(got) != test.want {
+				t.Fatalf("got  %s\nwant %s", got, test.want)
+			}
+		})
 	}
 }
 
@@ -102,7 +201,7 @@ func TestInsightsStoreWithoutData(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, _ := json.Marshal(result)
-	want := `{"series":[{"label":"Order Created","event":"Order Created","measure":"uniques","breakdown_value":null,"total":0,` +
+	want := `{"series":[{"series_index":0,"label":"Order Created","event":"Order Created","measure":"uniques","breakdown_value":null,"total":0,` +
 		`"points":[{"t":"2026-11-02T00:00:00Z","v":0},{"t":"2026-11-09T00:00:00Z","v":0}]}],"compare":null}`
 	if string(got) != want {
 		t.Fatalf("got  %s\nwant %s", got, want)
@@ -112,8 +211,12 @@ func TestInsightsStoreWithoutData(t *testing.T) {
 func TestFunnelStore(t *testing.T) {
 	reader := &lockedReader{results: []sqlResult{
 		// The breakdown query also contains the overall query's tail, so it is matched first.
-		{"bd_first IN (SELECT", []string{`{"bd":"pro","counts":[5,4,3],"medians":[null,60,1350]}`, `{"bd":"","counts":[3,2,0],"medians":[null,120,null]}`}},
-		{"GROUP BY bd\nORDER BY counts[1] DESC", []string{`{"bd":"","counts":[8,6,3],"medians":[null,90.5,1350]}`}},
+		{"bd_first NOT IN (SELECT", []string{
+			`{"k_set":1,"k_val":"pro","k_other":0,"counts":[5,4,3],"medians":[null,60,1350]}`,
+			`{"k_set":0,"k_val":"","k_other":0,"counts":[3,2,0],"medians":[null,120,null]}`,
+			`{"k_set":0,"k_val":"","k_other":1,"counts":[1,1,1],"medians":[null,5,5]}`,
+		}},
+		{"GROUP BY k_set, k_val, k_other\nORDER BY", []string{`{"k_set":0,"k_val":"","k_other":0,"counts":[8,6,3],"medians":[null,90.5,1350]}`}},
 	}}
 	q, err := funnelRequest{DateFrom: "2026-11-02", DateTo: "2026-11-15", WindowSeconds: 86400,
 		Steps:     []funnelStep{{Event: "App Opened"}, {Event: "Product Viewed"}, {Event: "Order Created"}},
@@ -132,9 +235,17 @@ func TestFunnelStore(t *testing.T) {
 	if string(got) != want {
 		t.Fatalf("got  %s\nwant %s", got, want)
 	}
-	if result.Breakdowns == nil || len(*result.Breakdowns) != 2 || (*result.Breakdowns)[1].Value != noneBreakdownValue ||
-		(*result.Breakdowns)[1].Steps[2].ConversionFromPrevious != 0 {
+	if result.Breakdowns == nil || len(*result.Breakdowns) != 3 {
 		t.Fatalf("breakdowns %+v", result.Breakdowns)
+	}
+	b := *result.Breakdowns
+	if *b[0].Value != "pro" || b[0].IsOther || b[1].Value != nil || b[1].IsOther || b[1].Steps[2].ConversionFromPrevious != 0 ||
+		b[2].Value != nil || !b[2].IsOther {
+		t.Fatalf("breakdowns %+v", b)
+	}
+	encoded, _ := json.Marshal(b[1:])
+	if !strings.HasPrefix(string(encoded), `[{"value":null,"steps":`) || !strings.Contains(string(encoded), `{"value":null,"is_other":true,"steps":`) {
+		t.Fatalf("breakdown JSON %s", encoded)
 	}
 
 	empty, err := clickHouseAnalytics{client: &lockedReader{}}.Funnel(t.Context(), testProjectID, funnelQuery{funnelRequest: funnelRequest{

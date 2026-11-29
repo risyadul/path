@@ -272,9 +272,14 @@ paths:
         `uniques` counts resolved persons (identity merges applied) and
         `per_user` is total / uniques. `total` is over the whole range, so for
         uniques it is not the sum of the points. A breakdown returns one series
-        per value for the ten values with the most events, then `$other` for
-        the rest; events without the key are grouped as `$none`. `compare`
-        repeats every series for the previous period of equal length.
+        per value for the ten values with the most events (events without the
+        key count as one value, `breakdown_value: null`), then one series with
+        `is_other: true` for the rest; with a breakdown, only series with events
+        are listed, so `series` can be empty. `compare` repeats the query for
+        the previous period of equal length, split by the same top values as
+        the current period; with a breakdown it too lists only series with
+        events there, so clients match its series by `series_index`,
+        `breakdown_value` and `is_other`, not by position.
       parameters:
         - $ref: '#/components/parameters/ProjectId'
         - $ref: '#/components/parameters/CsrfHeader'
@@ -310,13 +315,16 @@ paths:
       description: |
         Counts persons whose first step falls in the date range and who then
         did each later step, in order, within `window_seconds` of that first
-        step (ClickHouse `windowFunnel`, default mode: other events may occur
-        in between). Later steps may fall after `date_to`. Conversions are 0
+        step (other events may occur in between). Each step needs its own
+        event: with steps [A, A, B] a person needs two A events. Later steps
+        may fall after `date_to`. Conversions are 0
         to 1. `median_seconds_from_previous` is the median time between the
         previous step and this one over the persons who reached it, from the
         matched sequence; null for the first step or when nobody reached it.
         A breakdown attributes each person to the value on their first entry
-        and returns the ten largest values plus `$other`.
+        and returns the ten largest values (persons without the key count as
+        one value, `value: null`), then one row with `is_other: true` for the
+        rest.
       parameters:
         - $ref: '#/components/parameters/ProjectId'
         - $ref: '#/components/parameters/CsrfHeader'
@@ -1290,8 +1298,12 @@ components:
           compare: true
     InsightsSeries:
       type: object
-      required: [label, event, measure, breakdown_value, total, points]
+      required: [series_index, label, event, measure, breakdown_value, total, points]
       properties:
+        series_index:
+          description: Position in the request's `series` of the series this result answers.
+          type: integer
+          minimum: 0
         label:
           type: string
         event:
@@ -1305,8 +1317,13 @@ components:
           type: string
           enum: [total, uniques, per_user]
         breakdown_value:
-          description: Null without a breakdown. `$other` holds values outside the top ten, `$none` events without the key.
+          description: |
+            The breakdown value. Null without a breakdown, for events without
+            the key, and on the `is_other` series.
           $ref: '#/components/schemas/NullableString'
+        is_other:
+          description: True on the one series of a breakdown that holds every value outside the top ten. Absent otherwise.
+          type: boolean
         total:
           type: number
         points:
@@ -1330,7 +1347,10 @@ components:
           items:
             $ref: '#/components/schemas/InsightsSeries'
         compare:
-          description: The same series for the previous period, or null without `compare`.
+          description: |
+            The series for the previous period, or null without `compare`.
+            With a breakdown, only those with events in that period (possibly
+            none).
           oneOf:
             - type: 'null'
             - type: array
@@ -1338,7 +1358,8 @@ components:
                 $ref: '#/components/schemas/InsightsSeries'
       examples:
         - series:
-            - label: Order Created
+            - series_index: 0
+              label: Order Created
               event: Order Created
               measure: total
               breakdown_value: null
@@ -1347,6 +1368,23 @@ components:
                 - {t: '2026-11-02T00:00:00Z', v: 2}
                 - {t: '2026-11-03T00:00:00Z', v: 1}
           compare: null
+        - series:
+            - series_index: 0
+              label: Order Created · pro
+              event: Order Created
+              measure: total
+              breakdown_value: pro
+              total: 2
+              points: [{t: '2026-11-02T00:00:00Z', v: 2}]
+            - series_index: 0
+              label: Order Created · Other values
+              event: Order Created
+              measure: total
+              breakdown_value: null
+              is_other: true
+              total: 1
+              points: [{t: '2026-11-02T00:00:00Z', v: 1}]
+          compare: []
     FunnelRequest:
       type: object
       required: [date_from, date_to, steps, window_seconds]
@@ -1434,7 +1472,11 @@ components:
                 required: [value, steps]
                 properties:
                   value:
-                    type: string
+                    description: Null for persons without the key and on the `is_other` row.
+                    $ref: '#/components/schemas/NullableString'
+                  is_other:
+                    description: True on the one row that holds every value outside the top ten. Absent otherwise.
+                    type: boolean
                   steps:
                     type: array
                     items:

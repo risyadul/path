@@ -238,7 +238,7 @@ func TestGoldenDefinedEventSQL(t *testing.T) {
 	insights := mustValidate[insightsQuery](t, insightsRequest{DateFrom: "2026-11-02", DateTo: "2026-11-15", Granularity: granularityDay,
 		Series: []insightsSeries{{DefinedEventID: id, Measure: measureTotal, Filters: hostileFilters()[:1]}}})
 	insights.Series[0].ref = definedRef(t, id)
-	built := buildInsightsSQL(testProjectID, insights, insights.Series[0], insights.rng)
+	built := buildInsightsSQL(testProjectID, insights, insights.Series[0], insights.rng, nil)
 	assertNoInterpolation(t, built.points+built.totals, built.params)
 	checkGolden(t, "defined_insights_totals", built.totals, built.params)
 

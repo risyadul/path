@@ -23,10 +23,7 @@ const (
 	opSet         = "set"
 	opNotSet      = "not_set"
 
-	maxBreakdownValues  = 10
-	otherBreakdownValue = "$other"
-	// Events without the breakdown key are grouped under this value.
-	noneBreakdownValue = "$none"
+	maxBreakdownValues = 10
 
 	maxRangeDays     = 366
 	maxHourRangeDays = 31

@@ -19,8 +19,11 @@ type funnelStepResult struct {
 }
 
 type funnelBreakdown struct {
-	Value string             `json:"value"`
-	Steps []funnelStepResult `json:"steps"`
+	// Value is null for persons without the key and for the bucket of values
+	// outside the top ten (IsOther).
+	Value   *string            `json:"value"`
+	IsOther bool               `json:"is_other,omitempty"`
+	Steps   []funnelStepResult `json:"steps"`
 }
 
 type funnelResponse struct {
@@ -28,23 +31,27 @@ type funnelResponse struct {
 	Breakdowns *[]funnelBreakdown `json:"breakdowns"`
 }
 
-// funnelChainFold replays windowFunnel's default mode over a person's sorted
-// (ms, step) pairs to recover the timestamps of the chain that reached each
-// level: slot k holds the step times of the latest chain at level k. A step
-// k > 1 extends slot k-1 when it falls within the window of that chain's
-// first step; step 1 always starts a new chain; the fold stops once the last
-// step is reached, as windowFunnel does. Counts come from windowFunnel itself.
+// funnelChainFold walks a person's matching events in time order and returns
+// slot k = the step times of the latest chain that reached level k (empty if
+// none did). rows hold (ms, lowest matching step, matching steps in
+// descending order). An event that matches several steps updates the slots
+// from the highest step down, so it extends existing chains before it can
+// start a new one and never fills two steps of the same chain: [A, A, B]
+// needs two A events. Step 1 always starts a new chain; a later step extends
+// the chain one level below when it falls within the window of that chain's
+// first step. The walk stops once the last step is reached.
 func funnelChainFold(steps int) string {
 	n := strconv.Itoa(steps)
-	return `arrayFold((acc, e) -> if(length(acc[` + n + `]) > 0, acc,
-		if(e.2 = 1, arrayMap((slot, i) -> if(i = 1, [e.1], slot), acc, arrayEnumerate(acc)),
-		if(length(acc[e.2 - 1]) > 0 AND e.1 <= acc[e.2 - 1][1] + {window_ms:UInt64},
-			arrayMap((slot, i) -> if(i = e.2, arrayPushBack(acc[e.2 - 1], e.1), slot), acc, arrayEnumerate(acc)),
-			acc))),
-		step_events, arrayResize([emptyArrayUInt64()], ` + n + `))`
+	return `arrayFold((acc, r) -> if(notEmpty(acc[` + n + `]), acc,
+		arrayFold((a, s) -> if(s = 1, arrayMap((slot, i) -> if(i = 1, [r.1], slot), a, arrayEnumerate(a)),
+			if(notEmpty(a[s - 1]) AND r.1 <= a[s - 1][1] + {window_ms:UInt64},
+				arrayMap((slot, i) -> if(i = s, arrayPushBack(a[s - 1], r.1), slot), a, arrayEnumerate(a)),
+				a)),
+			r.3, acc)),
+		rows, arrayResize([emptyArrayUInt64()], ` + n + `))`
 }
 
-// buildFunnelSQL returns one row per breakdown value (or one row without a
+// buildFunnelSQL returns one row per breakdown key (or one row without a
 // breakdown) with counts[k] = persons reaching step k+1 and medians[k] = the
 // median seconds from step k to step k+1 (NULL for the first step).
 func buildFunnelSQL(projectID string, q funnelQuery, withBreakdown bool) (string, map[string]string) {
@@ -55,7 +62,7 @@ func buildFunnelSQL(projectID string, q funnelQuery, withBreakdown bool) (string
 
 	var eventMatch []string
 	var extra []sourceColumn
-	var conditions, stepFlags []string
+	stepFlags := make([]string, len(q.Steps))
 	for i, step := range q.Steps {
 		k := strconv.Itoa(i + 1)
 		condition := step.ref.sql(p)
@@ -68,36 +75,33 @@ func buildFunnelSQL(projectID string, q funnelQuery, withBreakdown bool) (string
 			condition += " AND timestamp < " + entryEnd
 		}
 		extra = append(extra, sourceColumn{"c" + k, "toUInt8(" + condition + ")"})
-		conditions = append(conditions, "c"+k+" = 1")
-		stepFlags = append(stepFlags, "if(c"+k+" = 1, "+k+", 0)")
+		// Highest step first, as funnelChainFold expects.
+		stepFlags[len(q.Steps)-1-i] = "if(c" + k + " = 1, " + k + ", 0)"
 	}
 	if withBreakdown {
-		extra = append(extra, sourceColumn{"bd_raw", p.valueExpr(q.Breakdown.Kind, q.Breakdown.Key)})
+		extra = append(extra, p.breakdownColumns(q.Breakdown)...)
 	}
 	where := []string{"(" + strings.Join(eventMatch, " OR ") + ")", p.filtersSQL(q.Filters)}
 	source := p.resolvedEvents(q.rng.from, q.rng.end.Add(time.Duration(window)*time.Millisecond), where, extra)
 
-	columns := []string{"pid", "toUInt64(toUnixTimestamp64Milli(ts)) AS ms"}
-	for i := range q.Steps {
-		columns = append(columns, "c"+strconv.Itoa(i+1))
-	}
-	// A person's breakdown value is the one on their first entry into the funnel.
-	bdFirst := "'' AS bd_first"
+	columns := []string{"pid", "toUInt64(toUnixTimestamp64Milli(ts)) AS ms", "c1",
+		"arrayFilter(s -> s > 0, [" + strings.Join(stepFlags, ", ") + "]) AS step_list"}
+	// A person's breakdown key is the one on their first entry into the funnel.
+	bdFirst := "(toUInt8(0), '') AS bd_first"
 	if withBreakdown {
-		columns = append(columns, "bd_raw")
-		bdFirst = "argMinIf(bd_raw, ms, c1 = 1) AS bd_first"
+		columns = append(columns, "bd_set", "bd_val")
+		bdFirst = "argMinIf((bd_set, bd_val), ms, c1 = 1) AS bd_first"
 	}
 	persons := `SELECT pid, ` + bdFirst + `,
-		windowFunnel({window_ms:UInt64})(ms, ` + strings.Join(conditions, ", ") + `) AS level,
-		arraySort(arrayFlatten(groupArray(arrayMap(s -> (ms, s), arrayFilter(s -> s > 0, [` + strings.Join(stepFlags, ", ") + `]))))) AS step_events
+		arraySort(groupArrayIf((ms, arrayMin(step_list), step_list), notEmpty(step_list))) AS rows
 	FROM (SELECT ` + strings.Join(columns, ", ") + ` FROM (` + source + `))
 	GROUP BY pid
-	HAVING level > 0`
+	HAVING max(c1) = 1`
 
-	bd := "bd_first"
+	key := "toUInt8(0) AS k_other, toUInt8(0) AS k_set, '' AS k_val"
 	if withBreakdown {
-		bd = "if(bd_first IN (SELECT bd_first FROM (" + persons + ") GROUP BY bd_first ORDER BY count() DESC, bd_first ASC LIMIT " +
-			strconv.Itoa(maxBreakdownValues) + "), bd_first, '" + otherBreakdownValue + "')"
+		key = "toUInt8(bd_first NOT IN (SELECT bd_first FROM (" + persons + ") GROUP BY bd_first ORDER BY count() DESC, bd_first.1 DESC, bd_first.2 ASC LIMIT " +
+			strconv.Itoa(maxBreakdownValues) + ")) AS k_other, if(k_other = 1, 0, bd_first.1) AS k_set, if(k_other = 1, '', bd_first.2) AS k_val"
 	}
 	counts := make([]string, len(q.Steps))
 	medians := make([]string, len(q.Steps))
@@ -110,18 +114,20 @@ func buildFunnelSQL(projectID string, q funnelQuery, withBreakdown bool) (string
 				"] - chain[" + strconv.Itoa(i) + "]) / 1000, level >= " + k + "))"
 		}
 	}
-	sql := `SELECT bd, [` + strings.Join(counts, ", ") + `] AS counts,
+	sql := `SELECT k_set, k_val, k_other, [` + strings.Join(counts, ", ") + `] AS counts,
 	[` + strings.Join(medians, ", ") + `] AS medians
-FROM (SELECT ` + bd + ` AS bd, level, ` + funnelChainFold(len(q.Steps)) + `[level] AS chain
-	FROM (` + persons + `))
-GROUP BY bd
-ORDER BY counts[1] DESC, bd ASC
+FROM (SELECT ` + key + `, level, chains[level] AS chain
+	FROM (SELECT bd_first, chains, arrayCount(c -> notEmpty(c), chains) AS level
+		FROM (SELECT bd_first, ` + funnelChainFold(len(q.Steps)) + ` AS chains
+			FROM (` + persons + `))))
+GROUP BY k_set, k_val, k_other
+ORDER BY k_other ASC, counts[1] DESC, k_set DESC, k_val ASC
 FORMAT JSONEachRow`
 	return sql, p.values
 }
 
 type funnelRow struct {
-	BD      string     `json:"bd"`
+	breakdownKey
 	Counts  []uint64   `json:"counts"`
 	Medians []*float64 `json:"medians"`
 }
@@ -146,11 +152,12 @@ func (s clickHouseAnalytics) Funnel(ctx context.Context, projectID string, q fun
 	}
 	breakdowns := make([]funnelBreakdown, 0, len(rows))
 	for _, row := range rows {
-		value := row.BD
-		if value == "" {
-			value = noneBreakdownValue
+		b := funnelBreakdown{IsOther: row.Other == 1, Steps: funnelSteps(q.Steps, row)}
+		if row.Other == 0 && row.Set == 1 {
+			value := row.Val
+			b.Value = &value
 		}
-		breakdowns = append(breakdowns, funnelBreakdown{Value: value, Steps: funnelSteps(q.Steps, row)})
+		breakdowns = append(breakdowns, b)
 	}
 	response.Breakdowns = &breakdowns
 	return response, nil

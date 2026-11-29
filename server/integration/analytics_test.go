@@ -227,7 +227,9 @@ func (c *analyticsClient) expect(method, path, body string, want int, out any) {
 
 type insightsBody struct {
 	Series []struct {
+		SeriesIndex    int     `json:"series_index"`
 		BreakdownValue *string `json:"breakdown_value"`
+		IsOther        bool    `json:"is_other"`
 		Total          float64 `json:"total"`
 		Points         []struct {
 			T string  `json:"t"`
@@ -235,7 +237,10 @@ type insightsBody struct {
 		} `json:"points"`
 	} `json:"series"`
 	Compare *[]struct {
-		Total float64 `json:"total"`
+		SeriesIndex    int     `json:"series_index"`
+		BreakdownValue *string `json:"breakdown_value"`
+		IsOther        bool    `json:"is_other"`
+		Total          float64 `json:"total"`
 	} `json:"compare"`
 }
 
@@ -309,6 +314,18 @@ func TestComposeAnalyticsFixture(t *testing.T) {
 			t.Fatalf("App Opened by plan = %+v", byPlan.Series)
 		}
 
+		var viewsByPlan insightsBody
+		api.post("/insights", map[string]any{"date_from": fixtureStart, "date_to": fixtureEnd, "granularity": "week", "compare": true,
+			"breakdown": map[string]any{"kind": "property", "key": "plan"},
+			"series":    []map[string]any{{"event": "Product Viewed", "measure": "total"}}}, &viewsByPlan)
+		// No Product Viewed event has a plan: one series of the 11 views in range (P1, P2,
+		// P10, P3, P4, P5, P6 twice, A7, U7, P8) without the key, and an
+		// empty comparison (10-19..11-01 has no views), not null.
+		if len(viewsByPlan.Series) != 1 || viewsByPlan.Series[0].BreakdownValue != nil || viewsByPlan.Series[0].IsOther ||
+			viewsByPlan.Series[0].Total != 11 || viewsByPlan.Compare == nil || len(*viewsByPlan.Compare) != 0 {
+			t.Fatalf("Product Viewed by plan = %+v, compare %v", viewsByPlan.Series, viewsByPlan.Compare)
+		}
+
 		var android insightsBody
 		api.post("/insights", map[string]any{"date_from": fixtureStart, "date_to": fixtureEnd, "granularity": "hour",
 			"filters": []map[string]any{{"kind": "context", "key": "os_name", "op": "eq", "value": "Android"}},
@@ -329,8 +346,9 @@ func TestComposeAnalyticsFixture(t *testing.T) {
 				Median                 *float64 `json:"median_seconds_from_previous"`
 			} `json:"steps"`
 			Breakdowns []struct {
-				Value string `json:"value"`
-				Steps []struct {
+				Value   *string `json:"value"`
+				IsOther bool    `json:"is_other"`
+				Steps   []struct {
 					Count uint64 `json:"count"`
 				} `json:"steps"`
 			} `json:"breakdowns"`
@@ -373,9 +391,27 @@ func TestComposeAnalyticsFixture(t *testing.T) {
 		for i, w := range want {
 			got := funnel.Breakdowns[i]
 			counts := []uint64{got.Steps[0].Count, got.Steps[1].Count, got.Steps[2].Count}
-			if got.Value != w.value || !reflect.DeepEqual(counts, w.counts) {
-				t.Fatalf("breakdown %d = %s %v, want %s %v", i, got.Value, counts, w.value, w.counts)
+			if got.Value == nil || *got.Value != w.value || got.IsOther || !reflect.DeepEqual(counts, w.counts) {
+				t.Fatalf("breakdown %d = %v %v, want %s %v", i, got.Value, counts, w.value, w.counts)
 			}
+		}
+
+		// [App Opened, App Opened, Product Viewed]: each step needs its own event. With a
+		// two-day window only P6 has a second App Opened (11-10 12:10, 25 h 10 min after
+		// 11-09 11:00), then a view at 12:20. P5's App Opened is stored twice with one
+		// event_id and still counts once. Everyone else opened the app once and stops at
+		// step 1. Medians: 90600 s between the two opens, 600 s to the view.
+		var repeated struct {
+			Steps []struct {
+				Count  uint64   `json:"count"`
+				Median *float64 `json:"median_seconds_from_previous"`
+			} `json:"steps"`
+		}
+		api.post("/funnels", map[string]any{"date_from": fixtureStart, "date_to": fixtureEnd, "window_seconds": 2 * 86400,
+			"steps": []map[string]any{{"event": "App Opened"}, {"event": "App Opened"}, {"event": "Product Viewed"}}}, &repeated)
+		if counts := []uint64{repeated.Steps[0].Count, repeated.Steps[1].Count, repeated.Steps[2].Count}; !reflect.DeepEqual(counts, []uint64{8, 1, 1}) ||
+			repeated.Steps[1].Median == nil || *repeated.Steps[1].Median != 90600 || repeated.Steps[2].Median == nil || *repeated.Steps[2].Median != 600 {
+			t.Fatalf("repeated-step funnel = %+v, want counts [8 1 1], medians 90600 and 600", repeated.Steps)
 		}
 	})
 
@@ -584,6 +620,106 @@ func TestComposeSavedReports(t *testing.T) {
 	if status != http.StatusNotFound {
 		t.Fatalf("delete through a project without membership returned HTTP %d", status)
 	}
+	// NUL characters are rejected before they reach Postgres.
+	api.expect("POST", "/reports", `{"name":"x","kind":"insights","query":{"a":"\u0000"}}`, http.StatusBadRequest, nil)
 	api.expect("DELETE", "/reports/"+created.ID, "", http.StatusNoContent, nil)
 	api.expect("DELETE", "/reports/"+created.ID, "", http.StatusNotFound, nil)
+}
+
+// TestComposeAnalyticsEscaping round-trips values that ClickHouse's parameter
+// format treats specially (backslashes, \N, tabs, quotes) and breakdown values
+// that look like the old $other/$none placeholders.
+func TestComposeAnalyticsEscaping(t *testing.T) {
+	projectID := newUUID(t)
+	api := newAnalyticsClient(t, projectID)
+	const name, quoted = `Order\Created`, `it\'s`
+	n := 0
+	ev := func(eventName string, day int, props string, userID string) map[string]any {
+		n++
+		e := fixtureEvent{id: newUUID(t), person: 200 + n, anon: 200 + n, userID: userID, name: eventName, typ: "track",
+			ts: at(day, 12, n), received: at(day, 12, n).Add(time.Second), props: props, osName: "Android"}
+		return e.row(projectID)
+	}
+	note := func(value string) string {
+		raw, _ := json.Marshal(map[string]string{"note": value})
+		return string(raw)
+	}
+	// Current period 11-10..11-11, previous 11-08..11-09.
+	seedEvents(t, []map[string]any{
+		ev(name, 10, note(`\`), `u\1`), ev(name, 10, note(`\`), ""), ev(name, 11, note(`\`), ""),
+		ev(name, 10, note(`\N`), ""), ev(name, 11, note(`\N`), ""),
+		ev(name, 10, note("a\tb"), ""), ev(name, 11, note("$other"), ""), ev(name, 11, "{}", ""),
+		ev(quoted, 10, "{}", ""),
+		ev(name, 8, note(`\N`), ""), ev(name, 8, note(`\N`), ""), ev(name, 9, note(`\N`), ""), ev(name, 9, note(`\N`), ""),
+		ev(name, 9, note("zzz"), ""),
+	})
+
+	type seriesBody = struct {
+		SeriesIndex    int     `json:"series_index"`
+		BreakdownValue *string `json:"breakdown_value"`
+		IsOther        bool    `json:"is_other"`
+		Total          float64 `json:"total"`
+	}
+	var body struct {
+		Series  []seriesBody  `json:"series"`
+		Compare *[]seriesBody `json:"compare"`
+	}
+	api.post("/insights", map[string]any{"date_from": "2026-11-10", "date_to": "2026-11-11", "granularity": "day", "compare": true,
+		"breakdown": map[string]any{"kind": "property", "key": "note"},
+		"series":    []map[string]any{{"event": name, "measure": "total"}, {"event": quoted, "measure": "total"}}}, &body)
+	label := func(s seriesBody) string {
+		switch {
+		case s.IsOther:
+			return fmt.Sprintf("%d:other=%v", s.SeriesIndex, s.Total)
+		case s.BreakdownValue == nil:
+			return fmt.Sprintf("%d:null=%v", s.SeriesIndex, s.Total)
+		}
+		return fmt.Sprintf("%d:%q=%v", s.SeriesIndex, *s.BreakdownValue, s.Total)
+	}
+	var got []string
+	for _, s := range body.Series {
+		got = append(got, label(s))
+	}
+	// Largest first; equal counts put set values before the missing one, by value.
+	want := []string{`0:"\\"=3`, `0:"\\N"=2`, `0:"$other"=1`, `0:"a\tb"=1`, "0:null=1", "1:null=1"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("series\n got %v\nwant %v", got, want)
+	}
+	// The previous period is split by the current top values: "\N" keeps its own series,
+	// "zzz" (not a current top value) lands in other values, and "\" has no events there.
+	got = nil
+	for _, s := range *body.Compare {
+		got = append(got, label(s))
+	}
+	if want := []string{`0:"\\N"=4`, "0:other=1"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("compare\n got %v\nwant %v", got, want)
+	}
+
+	var filtered insightsBody
+	api.post("/insights", map[string]any{"date_from": "2026-11-10", "date_to": "2026-11-11", "granularity": "day",
+		"filters": []map[string]any{{"kind": "property", "key": "note", "op": "contains", "value": `\`}},
+		"series": []map[string]any{
+			{"event": name, "measure": "total", "filters": []map[string]any{{"kind": "property", "key": "note", "op": "eq", "value": `\N`}}},
+			{"event": name, "measure": "total"},
+		}}, &filtered)
+	// contains "\": the three "\" and two "\N" events; "a<tab>b" has no backslash.
+	if filtered.Series[0].Total != 2 || filtered.Series[1].Total != 5 {
+		t.Fatalf("filtered totals %v and %v, want 2 and 5", filtered.Series[0].Total, filtered.Series[1].Total)
+	}
+
+	var persons struct {
+		Persons []struct {
+			UserID *string `json:"user_id"`
+		} `json:"persons"`
+	}
+	api.get("/persons?search="+url.QueryEscape(`u\`), &persons)
+	if len(persons.Persons) != 1 || persons.Persons[0].UserID == nil || *persons.Persons[0].UserID != `u\1` {
+		t.Fatalf("persons matching u\\ = %+v", persons.Persons)
+	}
+	var names struct {
+		Names []json.RawMessage `json:"names"`
+	}
+	// A lone backslash used to fail with CANNOT_PARSE_ESCAPE_SEQUENCE.
+	api.get("/event-names?search="+url.QueryEscape(`\`), &names)
+	api.get("/property-keys?event="+url.QueryEscape(name), nil)
 }

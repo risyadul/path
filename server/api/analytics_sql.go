@@ -49,14 +49,26 @@ func newSQLParams(projectID string) *sqlParams {
 func (p *sqlParams) bind(chType, value string) string {
 	name := "p" + strconv.Itoa(p.next)
 	p.next++
+	return p.named(name, chType, value)
+}
+
+// named stores value under a fixed name, for parameters referenced more than once.
+// Values are raw: the ClickHouse client escapes them when it sends the query.
+func (p *sqlParams) named(name, chType, value string) string {
 	p.values[name] = value
 	return "{" + name + ":" + chType + "}"
 }
 
-// named stores value under a fixed name, for parameters referenced more than once.
-func (p *sqlParams) named(name, chType, value string) string {
-	p.values[name] = value
-	return "{" + name + ":" + chType + "}"
+// stringArray returns an Array(String) literal of one bound String parameter
+// per value. ClickHouse would read a single Array(String) parameter as a
+// quoted literal rather than in the escaped format the client sends, so the
+// elements are bound one by one.
+func (p *sqlParams) stringArray(values []string) string {
+	elements := make([]string, len(values))
+	for i, value := range values {
+		elements[i] = p.bind("String", value)
+	}
+	return "CAST([" + strings.Join(elements, ", ") + "] AS Array(String))"
 }
 
 func chTime(t time.Time) string {
@@ -72,14 +84,28 @@ func (p *sqlParams) valueExpr(kind, key string) string {
 	return "JSONExtractString(properties, " + p.bind("String", key) + ")"
 }
 
+// presentExpr is true when a row has the key: a property that is present, or
+// a context value that is not empty (the collector stores missing context as ”).
+func (p *sqlParams) presentExpr(kind, key string) string {
+	if kind == filterKindContext {
+		return contextColumns[key] + " != ''"
+	}
+	return "JSONHas(properties, " + p.bind("String", key) + ")"
+}
+
+// breakdownColumns expose a breakdown key as bd_set (UInt8, 0 when the row
+// lacks the key) and bd_val (the value, ” when unset). Keeping the two apart
+// means no real value can collide with "not set" or "other values".
+func (p *sqlParams) breakdownColumns(b *breakdown) []sourceColumn {
+	return []sourceColumn{
+		{"bd_set", "toUInt8(" + p.presentExpr(b.Kind, b.Key) + ")"},
+		{"bd_val", p.valueExpr(b.Kind, b.Key)},
+	}
+}
+
 func (p *sqlParams) filterSQL(f filter) string {
 	if f.Op == opSet || f.Op == opNotSet {
-		var present string
-		if f.Kind == filterKindContext {
-			present = contextColumns[f.Key] + " != ''"
-		} else {
-			present = "JSONHas(properties, " + p.bind("String", f.Key) + ")"
-		}
+		present := p.presentExpr(f.Kind, f.Key)
 		if f.Op == opNotSet {
 			return "NOT " + present
 		}
@@ -154,11 +180,4 @@ func analyticsSettings(maxRows int, maxBytes int64) map[string]string {
 	// Insights buckets are DateTime values printed as 2026-11-01T00:00:00Z.
 	settings["date_time_output_format"] = "iso"
 	return settings
-}
-
-// topValuesSQL keeps the ten most frequent breakdown values and folds the rest
-// into "$other". source must expose bd_raw.
-func topValuesSQL(source string) string {
-	return "if(bd_raw IN (SELECT bd_raw FROM (" + source + ") GROUP BY bd_raw ORDER BY count() DESC, bd_raw ASC LIMIT " +
-		strconv.Itoa(maxBreakdownValues) + "), bd_raw, '" + otherBreakdownValue + "')"
 }

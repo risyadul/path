@@ -5,6 +5,7 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -77,10 +78,16 @@ func TestGoldenInsightsSQL(t *testing.T) {
 		Series:    []insightsSeries{{Event: "Order Created", Measure: measurePerUser, Filters: hostileFilters()[:1]}},
 		Breakdown: &breakdown{Kind: filterKindProperty, Key: "plan"},
 		Filters:   hostileFilters()[1:]})
-	built := buildInsightsSQL(testProjectID, q, q.Series[0], q.rng)
+	built := buildInsightsSQL(testProjectID, q, q.Series[0], q.rng, &topValues{values: []string{"pro", hostile}, unset: true})
 	assertNoInterpolation(t, built.points+built.totals, built.params)
 	checkGolden(t, "insights_points", built.points, built.params)
 	checkGolden(t, "insights_totals", built.totals, built.params)
+	if got := topValuesBound(built.points, built.params); got != "pro,"+hostile || built.params["top_unset"] != "1" {
+		t.Fatalf("top values bound as %q, unset %q", got, built.params["top_unset"])
+	}
+	topSQL, topParams := buildTopValuesSQL(testProjectID, q, q.Series[0], q.rng)
+	assertNoInterpolation(t, topSQL, topParams)
+	checkGolden(t, "insights_top_values", topSQL, topParams)
 	if built.params["fill_from"] != "2026-11-02 00:00:00" || built.params["fill_to"] != "2026-11-18 00:00:00" {
 		t.Fatalf("weekly fill runs %s..%s, want the Monday before date_from to the day after date_to",
 			built.params["fill_from"], built.params["fill_to"])
@@ -88,7 +95,7 @@ func TestGoldenInsightsSQL(t *testing.T) {
 
 	plain := mustValidate[insightsQuery](t, insightsRequest{DateFrom: "2026-11-01", DateTo: "2026-11-01", Granularity: granularityHour,
 		Series: []insightsSeries{{Event: "App Opened", Measure: measureUniques}}})
-	built = buildInsightsSQL(testProjectID, plain, plain.Series[0], plain.rng)
+	built = buildInsightsSQL(testProjectID, plain, plain.Series[0], plain.rng, nil)
 	checkGolden(t, "insights_hourly_points", built.points, built.params)
 }
 
@@ -179,9 +186,50 @@ func TestContextKeysMatchColumns(t *testing.T) {
 
 func TestFunnelChainFold(t *testing.T) {
 	fold := funnelChainFold(3)
-	for _, want := range []string{"length(acc[3]) > 0, acc", "arrayResize([emptyArrayUInt64()], 3)", "{window_ms:UInt64}"} {
+	for _, want := range []string{"notEmpty(acc[3]), acc", "arrayResize([emptyArrayUInt64()], 3)", "{window_ms:UInt64}", "r.3, acc"} {
 		if !strings.Contains(fold, want) {
 			t.Errorf("fold lacks %q:\n%s", want, fold)
 		}
 	}
+	q := mustValidate[funnelQuery](t, funnelRequest{DateFrom: "2026-11-02", DateTo: "2026-11-15", WindowSeconds: 60,
+		Steps: []funnelStep{{Event: "A"}, {Event: "A"}, {Event: "B"}}})
+	sql, _ := buildFunnelSQL(testProjectID, q, false)
+	// Matching steps are listed highest first so one event never fills two steps of a chain.
+	if !strings.Contains(sql, "[if(c3 = 1, 3, 0), if(c2 = 1, 2, 0), if(c1 = 1, 1, 0)]") || strings.Contains(sql, "windowFunnel") {
+		t.Fatalf("funnel SQL:\n%s", sql)
+	}
+}
+
+// Values stay raw here: the ClickHouse client escapes every value once, when
+// it sends the query, so escaping here too would double it.
+func TestParamValuesAreRaw(t *testing.T) {
+	p := newSQLParams(testProjectID)
+	p.bind("String", `a\b`)
+	array := p.stringArray([]string{"it's", "\\N\t"})
+	if p.values["p0"] != `a\b` || p.values["p1"] != "it's" || p.values["p2"] != "\\N\t" ||
+		array != "CAST([{p1:String}, {p2:String}] AS Array(String))" {
+		t.Fatalf("params %q, array %s", p.values, array)
+	}
+	if empty := p.stringArray(nil); empty != "CAST([] AS Array(String))" {
+		t.Fatalf("empty array %s", empty)
+	}
+}
+
+var topValuesPattern = regexp.MustCompile(`NOT has\(CAST\(\[([^\]]*)\] AS Array\(String\)\)`)
+
+// topValuesBound returns the top breakdown values an insights query binds, comma-separated.
+func topValuesBound(sql string, params map[string]string) string {
+	match := topValuesPattern.FindStringSubmatch(sql)
+	if match == nil {
+		return "<none>"
+	}
+	var values []string
+	for _, placeholder := range strings.Split(match[1], ", ") {
+		if placeholder == "" {
+			continue
+		}
+		name, _, _ := strings.Cut(strings.TrimPrefix(placeholder, "{"), ":")
+		values = append(values, params[name])
+	}
+	return strings.Join(values, ",")
 }
