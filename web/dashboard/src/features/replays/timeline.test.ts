@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest"
 import {
   activeSpans,
   buildTimeline,
+  chunkIndexAt,
+  chunkWindow,
   formatPlayhead,
   frameAt,
   screenAt,
@@ -49,6 +51,33 @@ describe("replay timeline", () => {
       { from: T0 + 22_000, to: T0 + 26_000 },
       { from: T0 + 29_000, to: T0 + 30_000 },
     ])
+  })
+
+  it("treats stretches of unloaded chunks as active", () => {
+    // Chunk 1 (23–30 s) is not loaded: only chunk 0 is decoded.
+    const partial = buildTimeline(
+      [playerChunks[0]].filter((chunk) => chunk !== undefined),
+      { startMs: T0, endMs: T0 + 30_000 },
+      [{ from: T0 + 23_000, to: T0 + 30_000 }],
+    )
+    expect(partial.idle).toEqual([{ from: T0 + 3080, to: T0 + 22_000 }])
+  })
+
+  it("finds the chunk under the playhead and the window around it", () => {
+    const spans = [0, 10, 20, 30].map((s) => ({
+      startMs: T0 + s * 1000,
+      endMs: T0 + s * 1000 + 9000,
+    }))
+    expect(chunkIndexAt(spans, T0 - 5)).toBe(0)
+    expect(chunkIndexAt(spans, T0 + 9500)).toBe(0)
+    expect(chunkIndexAt(spans, T0 + 10_000)).toBe(1)
+    expect(chunkIndexAt(spans, T0 + 99_000)).toBe(3)
+    expect(chunkIndexAt([], T0)).toBe(0)
+    // Three chunks either side, plus the next one prefetched.
+    expect(chunkWindow(0, 100)).toEqual({ from: 0, to: 4 })
+    expect(chunkWindow(50, 100)).toEqual({ from: 47, to: 54 })
+    expect(chunkWindow(99, 100)).toEqual({ from: 96, to: 99 })
+    expect(chunkWindow(0, 0)).toEqual({ from: 0, to: -1 })
   })
 
   it("formats the playhead", () => {

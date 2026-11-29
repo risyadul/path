@@ -14,6 +14,11 @@ export const TOUCH_TRAIL_MS = 600
 
 export type Span = { from: number; to: number }
 
+/** Chunks either side of the playhead's chunk that stay decoded. */
+export const WINDOW_RADIUS = 3
+/** Chunks after the window that download ahead of the playhead. */
+export const WINDOW_PREFETCH = 1
+
 /**
  * Everything the player draws, merged from decoded chunks and sorted by
  * time. Times are absolute epoch milliseconds; the player works with
@@ -33,9 +38,14 @@ export type Timeline = {
 
 const byTime = (a: { tMs: number }, b: { tMs: number }) => a.tMs - b.tMs
 
+/**
+ * `pending` lists stretches whose chunks are not decoded (outside the
+ * player's window, still loading, or failed); they never count as idle.
+ */
 export function buildTimeline(
   chunks: readonly ReplayChunk[],
   bounds?: { startMs: number; endMs: number },
+  pending: readonly Span[] = [],
 ): Timeline {
   const timeline: Timeline = {
     startMs: bounds?.startMs ?? Number.POSITIVE_INFINITY,
@@ -85,33 +95,72 @@ export function buildTimeline(
   ]) {
     list.sort(byTime)
   }
-  timeline.idle = idleSpans(timeline)
+  timeline.idle = idleSpans(timeline, pending)
   return timeline
 }
 
-/** Gaps of at least IDLE_GAP_MS between activity, as absolute spans. */
+/**
+ * Gaps of at least IDLE_GAP_MS between activity, as absolute spans. Every
+ * moment inside a pending span counts as activity.
+ */
 export function idleSpans(
   timeline: Pick<
     Timeline,
     "startMs" | "endMs" | "frames" | "touches" | "screens"
   >,
+  pending: readonly Span[] = [],
 ): Span[] {
-  const moments = [
-    timeline.startMs,
-    ...timeline.frames.map((r) => r.tMs),
-    ...timeline.touches.map((r) => r.tMs),
-    ...timeline.screens.map((r) => r.tMs),
-    timeline.endMs,
-  ].sort((a, b) => a - b)
+  const point = (t: number): Span => ({ from: t, to: t })
+  const activity = [
+    point(timeline.startMs),
+    ...timeline.frames.map((r) => point(r.tMs)),
+    ...timeline.touches.map((r) => point(r.tMs)),
+    ...timeline.screens.map((r) => point(r.tMs)),
+    ...pending,
+    point(timeline.endMs),
+  ].sort((a, b) => a.from - b.from)
   const spans: Span[] = []
-  for (let i = 1; i < moments.length; i += 1) {
-    const from = moments[i - 1] ?? 0
-    const to = moments[i] ?? 0
+  let reach = activity[0]?.to ?? timeline.startMs
+  for (const next of activity.slice(1)) {
     // Keep a second of context on both sides of a skipped stretch.
-    if (to - from >= IDLE_GAP_MS)
-      spans.push({ from: from + 1000, to: to - 1000 })
+    if (next.from - reach >= IDLE_GAP_MS)
+      spans.push({ from: reach + 1000, to: next.from - 1000 })
+    reach = Math.max(reach, next.to)
   }
   return spans
+}
+
+/** The chunk under the playhead: the last one starting at or before t, else the first. */
+export function chunkIndexAt(
+  chunks: readonly { startMs: number }[],
+  t: number,
+): number {
+  // Binary search: the player calls this on every animation frame.
+  let low = 0
+  let high = chunks.length - 1
+  let found = 0
+  while (low <= high) {
+    const mid = (low + high) >> 1
+    if ((chunks[mid]?.startMs ?? 0) <= t) {
+      found = mid
+      low = mid + 1
+    } else {
+      high = mid - 1
+    }
+  }
+  return found
+}
+
+/** Chunk indexes to keep decoded around `center`, inclusive. */
+export function chunkWindow(
+  center: number,
+  count: number,
+  radius = WINDOW_RADIUS,
+): { from: number; to: number } {
+  return {
+    from: Math.max(0, center - radius),
+    to: Math.min(count - 1, center + radius + WINDOW_PREFETCH),
+  }
 }
 
 /** Index of the last item at or before t, or -1. Items are sorted by tMs. */

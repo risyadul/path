@@ -8,11 +8,11 @@ import { fetchReplayManifest, type ReplayManifest } from "@/lib/api/replays"
 import { useQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import { ArrowLeftIcon, ShieldCheckIcon, UserIcon } from "lucide-react"
-import { useEffect, useMemo } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { ReplayEvents } from "./replay-events"
 import { ReplayStage } from "./replay-stage"
 import { ReplayTimeline, SEEK_STEP_MS } from "./replay-timeline"
-import { buildTimeline, formatPlayhead } from "./timeline"
+import { buildTimeline, chunkIndexAt, formatPlayhead } from "./timeline"
 import { SPEEDS, usePlayback } from "./use-playback"
 import { useReplayChunks } from "./use-replay-chunks"
 
@@ -75,7 +75,6 @@ function BackLink() {
 
 function Player({ manifest, at }: { manifest: ReplayManifest; at?: number }) {
   const { replay } = manifest
-  const load = useReplayChunks(manifest.chunks)
   const bounds = useMemo(
     () => ({
       startMs: Date.parse(replay.started_at),
@@ -83,9 +82,19 @@ function Player({ manifest, at }: { manifest: ReplayManifest; at?: number }) {
     }),
     [replay.started_at, replay.ended_at],
   )
+  const chunkStarts = useMemo(
+    () =>
+      manifest.chunks.map((ref) => ({ startMs: Date.parse(ref.started_at) })),
+    [manifest.chunks],
+  )
+  // The chunk under the playhead; the player keeps a window of chunks around it.
+  const [center, setCenter] = useState(() =>
+    chunkIndexAt(chunkStarts, at ?? bounds.startMs),
+  )
+  const load = useReplayChunks(manifest.chunks, center)
   const timeline = useMemo(
-    () => buildTimeline(load.chunks, bounds),
-    [load.chunks, bounds],
+    () => buildTimeline(load.chunks, bounds, load.pending),
+    [load.chunks, bounds, load.pending],
   )
   const playback = usePlayback({
     startMs: timeline.startMs,
@@ -93,7 +102,9 @@ function Player({ manifest, at }: { manifest: ReplayManifest; at?: number }) {
     idle: timeline.idle,
     initial: at,
   })
-  const buffering = load.loaded + load.failed < load.total
+  const playheadChunk = chunkIndexAt(chunkStarts, playback.position)
+  if (playheadChunk !== center) setCenter(playheadChunk)
+  const buffering = load.buffering
 
   // Shortcuts work anywhere on the page except while typing or using a
   // control that handles the same keys itself.
@@ -194,13 +205,10 @@ function Player({ manifest, at }: { manifest: ReplayManifest; at?: number }) {
             </span>
             <span role="status" className="font-mono">
               {buffering
-                ? `Loading ${String(load.loaded)} of ${String(load.total)} chunks`
+                ? "Loading the recording at the playhead…"
                 : load.failed > 0
                   ? `${String(load.failed)} chunk${load.failed === 1 ? "" : "s"} could not be loaded`
-                  : plural(
-                      timeline.frames.filter((frame) => !frame.secure).length,
-                      "frame",
-                    )}
+                  : plural(replay.frame_count, "frame")}
             </span>
           </div>
           <ReplayStage

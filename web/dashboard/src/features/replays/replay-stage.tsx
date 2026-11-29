@@ -93,7 +93,8 @@ export function ReplayStage({
     // The bitmap of the previous frame stays up while the next one decodes.
     if (frame?.secure) {
       drawSecure(context, element, left, top, width, height)
-    } else if (bitmap?.image) {
+    } else if (bitmap?.image && bitmap.image.width > 0) {
+      // A bitmap whose chunk left the player's window is closed (0×0).
       context.drawImage(bitmap.image, left, top, width, height)
     }
     for (const { touch, age } of touchesNear(timeline, position)) {

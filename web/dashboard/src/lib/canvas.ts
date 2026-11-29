@@ -84,6 +84,16 @@ const MIME: Record<number, string> = {
 const MAX_DECODED = 48
 const decoded = new Map<Frame, Promise<ImageBitmap | null>>()
 
+/** Closes the cached bitmaps of frames whose chunk the player dropped. */
+export function releaseFrameBitmaps(frames: Iterable<Frame>) {
+  for (const frame of frames) {
+    const cached = decoded.get(frame)
+    if (!cached) continue
+    decoded.delete(frame)
+    void cached.then((bitmap) => bitmap?.close())
+  }
+}
+
 /**
  * Decodes a frame's image to an ImageBitmap, keeping the most recent ones.
  * Drawing bitmaps on a canvas needs no image URL, so the CSP stays strict.
