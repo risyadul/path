@@ -198,8 +198,8 @@ func buildSessionEventsSQL(projectID, sessionID string, from, to time.Time) (str
 	p := newSQLParams(projectID)
 	sql := `SELECT toString(event_id) AS event_id, event, type,
 	toUnixTimestamp64Milli(timestamp) AS ts_ms, screen_name,
-	JSONExtractString(properties, '$rage_tap') = 'true' AS rage,
-	JSONExtractString(properties, '$dead_tap') = 'true' AS dead
+	toBool(JSONExtractString(properties, '$rage_tap') = 'true') AS rage,
+	toBool(JSONExtractString(properties, '$dead_tap') = 'true') AS dead
 FROM path.events
 WHERE project_id = {project_id:UUID} AND session_id = ` + p.named("session_id", "UUID", sessionID) + `
 	AND timestamp >= ` + p.bind("DateTime64(3, 'UTC')", chTime(from)) + `
