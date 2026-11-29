@@ -9,7 +9,7 @@ package struct QueueLimits: Equatable, Sendable {
 }
 
 /// Rows sent together under one `batch_id`. The ID stays with the rows until the collector
-/// returns per-event results, so a resend after a network error can be deduplicated.
+/// returns per-event results, so a resend after a network error reuses it, as the spec requires.
 package struct PendingBatch: Equatable, Sendable {
   package let id: String
   package let rowIDs: [Int64]

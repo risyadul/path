@@ -94,8 +94,8 @@ extension Engine {
       let pairs = zip(batch.rowIDs, results)
       let finished = pairs.filter { $0.1.isFinal }.map(\.0)
       let remaining = pairs.filter { !$0.1.isFinal }.map(\.0)
-      // Rows to retry keep their batch ID: the collector deduplicates its inserts by it, so a
-      // resend after a partial write cannot store an event twice. `nextBatch` resumes them.
+      // Rows to retry keep their batch ID, as the spec requires; a resend can store an event
+      // twice, and readers deduplicate by event ID. `nextBatch` resumes them.
       try store.delete(rowIDs: finished)
       log.debug("Batch done: \(finished.count) final, \(remaining.count) to retry")
       lastFailureWasNetwork = false

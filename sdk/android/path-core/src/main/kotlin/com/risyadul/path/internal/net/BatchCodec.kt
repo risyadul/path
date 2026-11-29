@@ -63,9 +63,9 @@ internal object BatchCodec {
 
 /**
  * The batch on the wire or waiting for a retry, persisted so it survives process death. While it
- * exists only its rows (or the ones still queued) are sent, always under its batch id: a collector
- * that deduplicates by batch id must never see that id with rows it has not seen before. Upload
- * thread only.
+ * exists only its rows (or the ones still queued) are sent, always under its batch id: the spec
+ * says a batch id identifies one exact event set, so it must never carry rows it has not carried
+ * before. Upload thread only.
  */
 internal class InflightBatch(
     private val database: PathDatabase,

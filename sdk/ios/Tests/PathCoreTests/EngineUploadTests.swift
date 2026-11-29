@@ -78,7 +78,7 @@ struct EngineUploadTests {
     try await waitFor { harness.pendingCount() == 0 }
     let batches = try harness.batches()
     #expect(batches.count == 3)
-    // The collector deduplicates its inserts by batch ID, so a retry must reuse it.
+    // The spec requires a retry to reuse its batch ID.
     #expect(batches[0]["batch_id"] as? String == batches[1]["batch_id"] as? String)
     #expect(batches[1]["batch_id"] as? String != batches[2]["batch_id"] as? String)
     let names = batches.map { batch in
