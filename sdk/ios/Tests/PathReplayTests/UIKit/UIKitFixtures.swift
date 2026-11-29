@@ -8,6 +8,7 @@
   enum UIKitFixtures {
     /// `simctl spawn … xctest` runs without a host app: there is no `UIApplication`, so
     /// `drawHierarchy` always fails and SwiftUI never renders its content layers.
+    /// `scripts/test-ios-hosted.sh` runs the same tests inside a host app.
     nonisolated static var hasApplication: Bool {
       (UIApplication.self as AnyClass).value(forKey: "sharedApplication") != nil
     }
@@ -25,12 +26,28 @@
       return (capturer, "layer.render")
     }
 
+    /// With a host app, `drawHierarchy` costs about 20 ms on the simulator, far over the 4 ms
+    /// production budget, so tests that need a frame from it allow `simulatorBudget`.
+    static let simulatorBudget: UInt64 = 250_000_000
+
     static func recorder(_ harness: PipelineHarness) -> (ReplayRecorder, drawer: String) {
       let (capturer, name) = capturer()
       let recorder = ReplayRecorder(
         pipeline: harness.pipeline, budget: MainThreadBudget(maxRollingPercent: 100),
-        capturer: capturer)
+        capturer: capturer, notificationCenter: NotificationCenter(),
+        captureBudgetNanoseconds: hasApplication
+          ? simulatorBudget : ReplayRecorder.maxCaptureNanoseconds)
       return (recorder, name)
+    }
+
+    /// Commits the window's layers and gives the render server time to draw them, since
+    /// `drawHierarchy(afterScreenUpdates: false)` draws the last frame it rendered. A no-op
+    /// without a host app.
+    static func commit(_ window: UIWindow) {
+      guard hasApplication else { return }
+      window.layoutIfNeeded()
+      CATransaction.flush()
+      usleep(100_000)
     }
 
     /// Warms the recorder's class cache and the renderer, as a running app would be, so the
@@ -51,6 +68,7 @@
       window.rootViewController = root
       window.isHidden = false
       window.layoutIfNeeded()
+      commit(window)
       return (window, root.view)
     }
 

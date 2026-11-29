@@ -60,17 +60,22 @@
     private var observers: [NSObjectProtocol] = []
     private var lifecycle: AppLifecycle?
     let nowNanoseconds: () -> UInt64
+    /// `maxCaptureNanoseconds` in production; tests that need a real `drawHierarchy` on the
+    /// simulator (where it costs about 20 ms) raise it.
+    let captureBudgetNanoseconds: UInt64
 
     init(
       pipeline: ReplayPipeline, budget: MainThreadBudget = .shared,
       capturer: FrameCapturer = FrameCapturer(),
       notificationCenter: NotificationCenter = .default,
+      captureBudgetNanoseconds: UInt64 = ReplayRecorder.maxCaptureNanoseconds,
       nowNanoseconds: @escaping () -> UInt64 = { DispatchTime.now().uptimeNanoseconds }
     ) {
       self.pipeline = pipeline
       self.budget = budget
       self.capturer = capturer
       self.nowNanoseconds = nowNanoseconds
+      self.captureBudgetNanoseconds = captureBudgetNanoseconds
       scanner = HierarchyScanner(nowNanoseconds: nowNanoseconds)
       scheduler = CaptureScheduler()
       scheduler.onCapture = { [unowned self] in captureIfPossible() }
@@ -175,7 +180,7 @@
         counters.skippedAnimating += 1
         return .animating
       }
-      let (attempt, report) = budget.measure(maxCallNanoseconds: Self.maxCaptureNanoseconds) {
+      let (attempt, report) = budget.measure(maxCallNanoseconds: captureBudgetNanoseconds) {
         captureFrame(window)
       }
       counters.captures += 1
@@ -232,8 +237,8 @@
       let start = nowNanoseconds()
       guard let geometry = FrameCapturer.geometry(for: window.bounds) else { return .none }
       let reserve = drawEstimate ?? Self.initialDrawReserve
-      if reserve > Self.maxCaptureNanoseconds - Self.minScanNanoseconds { return .overBudget }
-      let deadline = start + Self.maxCaptureNanoseconds - reserve
+      if reserve > captureBudgetNanoseconds - Self.minScanNanoseconds { return .overBudget }
+      let deadline = start + captureBudgetNanoseconds - reserve
       let scan = scanner.scan(window, deadline: deadline)
       if scan.isAnimating { return .animating }
       if scan.isAborted {
@@ -249,7 +254,7 @@
       consecutiveAborts = 0
       let drawStart = nowNanoseconds()
       // Checked before drawing, never after: a pass that ran long leaves no room for the draw.
-      if let drawEstimate, drawStart - start + drawEstimate > Self.maxCaptureNanoseconds {
+      if let drawEstimate, drawStart - start + drawEstimate > captureBudgetNanoseconds {
         counters.skippedDraws += 1
         return .none
       }
