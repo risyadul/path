@@ -40,9 +40,8 @@ time the attempt arrives. Dropped events must not be resent. While storage is
 failing, the collector answers HTTP 503 with `Retry-After` without storing
 anything; resend the same batch after the delay.
 
-Storage is at-least-once. The collector deduplicates inserts by project,
-`batch_id` and the exact event IDs, which usually drops a resent batch, but a
-retry can still be stored twice. Consumers deduplicate by
+Storage is at-least-once. The collector does not deduplicate inserts, so a
+resent batch is stored again. Consumers deduplicate by
 `(project_id, event_id)`.
 
 The collector corrects device clock skew with the batch's `sent_at`. When the
