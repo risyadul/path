@@ -54,6 +54,8 @@ package final class Engine: @unchecked Sendable {
   var networkMonitor: NetworkMonitor?
   var wasNetworkSatisfied: Bool?
   var lifecycle: AppLifecycle?
+  /// Set by `PathReplay` to put queued events on the replay timeline.
+  var recordedEventObserver: (@Sendable (RecordedEvent) -> Void)?
   let encoder: JSONEncoder = {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.withoutEscapingSlashes]
@@ -215,6 +217,7 @@ package final class Engine: @unchecked Sendable {
       try store.append(payload, createdAt: date)
       try saveState()
     }
+    notifyRecorded(event, at: date)
     let dropped = try store.enforceCaps()
     if dropped > 0 {
       log.debug("Queue full: dropped the \(dropped) oldest events")

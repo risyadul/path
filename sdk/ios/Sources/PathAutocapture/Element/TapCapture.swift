@@ -42,7 +42,7 @@ public enum PathMasking {
   public static let identifierMarker = "path-mask"
 
   /// Splits an identifier into the reported ID and whether it carries the mask marker.
-  static func parse(_ identifier: String?) -> (id: String?, isMasked: Bool) {
+  package static func parse(_ identifier: String?) -> (id: String?, isMasked: Bool) {
     guard let identifier, !identifier.isEmpty else { return (nil, false) }
     if identifier == identifierMarker { return (nil, true) }
     let suffix = "." + identifierMarker

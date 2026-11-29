@@ -11,13 +11,25 @@
 
     private static var installed: Set<String> = []
 
+    /// Everyone who hears about `sendEvent(_:)`: autocapture's taps and replay's touch trail
+    /// share the one hook.
+    private static var sendEventHandlers: [@MainActor (UIEvent) -> Void] = []
+
+    /// Adds `handler` to the `sendEvent(_:)` hook, installing the hook on first use.
     static func swizzleSendEvent(_ handler: @escaping @MainActor (UIEvent) -> Void) throws {
+      try installSendEventHook()
+      sendEventHandlers.append(handler)
+    }
+
+    private static func installSendEventHook() throws {
       let selector = #selector(UIApplication.sendEvent(_:))
       guard let method = try newlySwizzledMethod(UIApplication.self, selector) else { return }
       let original = unsafeBitCast(method_getImplementation(method), to: SendEvent.self)
       let replacement: @convention(block) (AnyObject, UIEvent) -> Void = { application, event in
         original(application, selector, event)
-        MainActor.assumeIsolated { handler(event) }
+        MainActor.assumeIsolated {
+          for handler in sendEventHandlers { handler(event) }
+        }
       }
       method_setImplementation(method, imp_implementationWithBlock(replacement))
     }
@@ -45,6 +57,21 @@
         throw AutocaptureError.missingMethod(key)
       }
       return installed.insert(key).inserted ? method : nil
+    }
+  }
+#endif
+
+#if canImport(UIKit)
+  import UIKit
+
+  /// The touch stream autocapture observes, for other Path modules (session replay's touch
+  /// trail). One `UIApplication.sendEvent(_:)` hook serves every observer.
+  @MainActor
+  package enum PathTouchEvents {
+    /// Calls `handler` after UIKit delivered each event, on the main thread, for the rest of
+    /// the process. Throws when the hook cannot be installed.
+    package static func observe(_ handler: @escaping @MainActor (UIEvent) -> Void) throws {
+      try Swizzler.swizzleSendEvent(handler)
     }
   }
 #endif
