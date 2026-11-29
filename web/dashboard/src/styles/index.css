@@ -215,3 +215,68 @@
 @utility animate-progress {
   animation: path-progress 1100ms var(--ease-out) infinite;
 }
+
+/*
+ * Insights chart tooltip. ECharts injects the formatter's HTML, and the CSP
+ * (default-src 'self') blocks inline style attributes there, so the markup
+ * carries only these classes.
+ */
+.chart-tooltip-heading {
+  margin-bottom: 4px;
+  font-weight: 600;
+}
+
+.chart-tooltip-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.chart-tooltip-label {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chart-tooltip-value {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.chart-tooltip-swatch {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+}
+
+.chart-tooltip-swatch-previous {
+  opacity: 0.45;
+}
+
+.chart-swatch-1 {
+  background: var(--chart-1);
+}
+.chart-swatch-2 {
+  background: var(--chart-2);
+}
+.chart-swatch-3 {
+  background: var(--chart-3);
+}
+.chart-swatch-4 {
+  background: var(--chart-4);
+}
+.chart-swatch-5 {
+  background: var(--chart-5);
+}
+.chart-swatch-6 {
+  background: var(--chart-6);
+}
+.chart-swatch-7 {
+  background: var(--chart-7);
+}
+.chart-swatch-8 {
+  background: var(--chart-8);
+}

@@ -142,6 +142,29 @@ describe("Insights chart option", () => {
     expect(html).toContain("Nov 2")
   })
 
+  it("styles the tooltip with classes, which the CSP allows, not inline styles", () => {
+    const rows = buildRows(insightsWithCompare, requested, false)
+    const option = insightsChartOption({
+      rows,
+      hidden: new Set(),
+      chart: "line",
+      granularity: "day",
+      theme,
+    }) as unknown as Option & { tooltip: { className: string } }
+    const html = option.tooltip.formatter([
+      { seriesIndex: 0, dataIndex: 0 },
+      { seriesIndex: 1, dataIndex: 0 },
+      { seriesIndex: 2, dataIndex: 0 },
+    ])
+    expect(html).not.toMatch(/style=/)
+    expect(option.tooltip.className).toBe("chart-tooltip")
+    expect(html).toContain('class="chart-tooltip-swatch chart-swatch-1"')
+    expect(html).toContain(
+      'class="chart-tooltip-swatch chart-swatch-1 chart-tooltip-swatch-previous"',
+    )
+    expect(html).toContain('class="chart-tooltip-swatch chart-swatch-2"')
+  })
+
   it("labels breakdown rows and matches them to their series letter", () => {
     const rows = buildRows(
       {

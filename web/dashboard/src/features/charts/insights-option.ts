@@ -16,6 +16,9 @@ export const seriesColor = (theme: ChartTheme, row: InsightsRow) =>
 
 type TooltipParam = { seriesIndex: number; dataIndex: number }
 
+/** Swatch classes in index.css, one per --chart-N token. */
+const CSS_SWATCHES = 8
+
 /**
  * ECharts option for the Insights chart. Pure: the same rows, settings and
  * theme always give the same option. Previous-period series are drawn
@@ -106,6 +109,7 @@ export function insightsChartOption({
     tooltip: {
       trigger: "axis",
       confine: true,
+      className: "chart-tooltip",
       backgroundColor: theme.surfaceRaised,
       borderColor: theme.ruleStrong,
       borderWidth: 1,
@@ -133,18 +137,22 @@ export function insightsChartOption({
             ? item.row.previous?.points
             : item.row.points
           const value = points?.[dataIndex]?.v ?? 0
-          const swatch = `<i style="display:inline-block;width:8px;height:8px;margin-right:6px;background:${seriesColor(theme, item.row)};opacity:${item.previous ? "0.45" : "1"}"></i>`
+          const swatchClass = [
+            "chart-tooltip-swatch",
+            `chart-swatch-${String((item.row.colorIndex % CSS_SWATCHES) + 1)}`,
+            ...(item.previous ? ["chart-tooltip-swatch-previous"] : []),
+          ].join(" ")
           const label = item.previous
             ? `${item.row.letter} previous`
             : `${item.row.letter} · ${item.row.name}`
           return [
-            `<div style="display:flex;gap:16px;justify-content:space-between;align-items:center"><span style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${swatch}${escapeHtml(label)}</span><span style="font-family:${theme.fontMono};font-variant-numeric:tabular-nums">${escapeHtml(formatNumber(value))}</span></div>`,
+            `<div class="chart-tooltip-row"><span class="chart-tooltip-label"><i class="${swatchClass}"></i>${escapeHtml(label)}</span><span class="chart-tooltip-value">${escapeHtml(formatNumber(value))}</span></div>`,
           ]
         })
         const heading = bucket
           ? escapeHtml(formatBucket(bucket, granularity))
           : ""
-        return `<div style="font-weight:600;margin-bottom:4px">${heading}</div>${lines.join("")}`
+        return `<div class="chart-tooltip-heading">${heading}</div>${lines.join("")}`
       },
     },
     series,
