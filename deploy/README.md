@@ -86,7 +86,9 @@ Uploads start with ten seconds of time credit. Each KiB received adds a second o
 
 The collector requires a finite `GOMEMLIMIT` and caps the budget at half of that limit, leaving the other half for everything else. At the default budget, batches in flight hold about 160 MB of the 384 MiB Go limit that Compose sets, under a 512 MiB container memory limit and a two-CPU cap. Invalid property values are rejected before schema validation, stopping at the first non-string value of an event.
 
-Replay ingestion returns HTTP 501. `GET /v1/config` requires a Bearer token and exactly one each of `app_version`, `sdk_name` and `sdk_version`, each at most 255 characters. The response disables replay and supports ETag revalidation.
+`POST /v1/replay` takes one gzip-compressed protobuf `ReplayChunk` (spec/replay/v1/replay.proto, at most 1 MiB decoded) and shares the batch byte budget and per-client admission. It stores a chunk only while the project's settings enable replay and the session is sampled, writes the object first and then its `path.replay_index` row, and answers `{"status":"accepted"}`. Object writes have their own concurrency limit and circuit breaker; index inserts share the event insert gate. `GET /v1/config` requires a Bearer token and exactly one each of `app_version`, `sdk_name` and `sdk_version`, each at most 255 characters. It serves the project's settings from Postgres `project_settings` (refreshed every 30 seconds; replay stays off until they load or for a project without a row) with an ETag scoped to the project.
+
+Owners and admins edit those settings in the dashboard (`PUT /api/v1/projects/{id}/settings`). The API hides replay chunks older than the project's current retention and runs an hourly job that deletes object days past it; index rows expire by TTL. The dashboard decodes replay frames in the browser and draws them on canvases; the CSP's `img-src` also allows `blob:` URLs for them.
 
 ## Migrations
 
