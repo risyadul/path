@@ -68,12 +68,14 @@ const statusTone = {
   pass: "border-live bg-live-tint",
   fail: "border-danger bg-danger-tint",
   insufficient_data: "border-warning bg-warning-tint",
+  stale: "border-warning bg-warning-tint",
 } as const
 
 const statusText = {
   pass: "text-live",
   fail: "text-danger",
   insufficient_data: "text-warning",
+  stale: "text-warning",
 } as const
 
 function statusDetail(report: ParityReport): string {
@@ -89,6 +91,8 @@ function statusDetail(report: ParityReport): string {
     }
     case "insufficient_data":
       return `No failures so far, but the gate needs ${String(report.required_days)} consecutive computed days.`
+    case "stale":
+      return `The parity job stopped writing rows, so the gate is not met until the job runs again and shows ${String(report.required_days)} passing days.`
   }
 }
 

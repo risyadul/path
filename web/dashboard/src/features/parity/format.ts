@@ -39,4 +39,5 @@ export const STATUS_LABEL: Record<ParityStatus, string> = {
   pass: "Gate passed",
   fail: "Gate failing",
   insufficient_data: "Not enough data",
+  stale: "Stale",
 }

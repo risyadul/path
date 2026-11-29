@@ -5,7 +5,7 @@ import { apiRequest, projectPath } from "./index"
 export const PARITY_GATE_DAYS = 14
 
 const paritySchema = z.looseObject({
-  status: z.enum(["pass", "fail", "insufficient_data"]),
+  status: z.enum(["pass", "fail", "insufficient_data", "stale"]),
   required_days: z.number(),
   days_collected: z.number(),
   passing_streak_days: z.number(),

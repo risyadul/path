@@ -92,10 +92,20 @@ describe("Migration (parity) screen", () => {
     await expectNoAxeViolations()
   })
 
+  it("never shows a stale passing gate as passed", async () => {
+    renderParity({ ...passingReport, status: "stale", stale: true })
+    const banner = await screen.findByRole("region", { name: "Stale" })
+    expect(
+      within(banner).getByText(/the gate is not met until the job runs again/),
+    ).toBeInTheDocument()
+    expect(screen.queryByText("Gate passed")).not.toBeInTheDocument()
+    await expectNoAxeViolations()
+  })
+
   it("explains when there are not enough days and the job looks stopped", async () => {
     renderParity(collectingReport)
     const banner = await screen.findByRole("region", {
-      name: "Not enough data",
+      name: "Stale",
     })
     // Days collected and passing streak are both 5 of 14.
     expect(within(banner).getAllByText("5/14")).toHaveLength(2)

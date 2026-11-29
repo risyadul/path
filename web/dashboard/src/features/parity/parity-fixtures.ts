@@ -74,9 +74,11 @@ export const passingReport: ParityReport = {
   source_only: [],
 }
 
+// The job stopped after five passing days: the API reports stale, not
+// insufficient_data, once its newest row is more than 36 hours old.
 export const collectingReport: ParityReport = {
   ...base,
-  status: "insufficient_data",
+  status: "stale",
   days_collected: 5,
   passing_streak_days: 5,
   stale: true,
