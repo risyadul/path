@@ -17,6 +17,25 @@ const compact = (search: object) =>
   Object.fromEntries(Object.entries(search).filter(([, v]) => v !== undefined))
 
 describe("shared query URL state", () => {
+  it("keeps names up to 255 and filter values up to 1024 characters, like the API", () => {
+    const name = "e".repeat(255)
+    const value = "v".repeat(1024)
+    const search = validateInsightsSearch(
+      throughUrl({
+        series: [{ event: name, measure: "total" }],
+        filters: [
+          { kind: "property", key: "k".repeat(255), op: "eq", value },
+          { kind: "property", key: "k".repeat(256), op: "eq", value: "x" },
+          { kind: "property", key: "long", op: "eq", value: `${value}v` },
+        ],
+      }),
+    )
+    expect(search.series?.[0]).toMatchObject({ event: name })
+    expect(search.filters).toEqual([
+      { kind: "property", key: "k".repeat(255), op: "eq", value },
+    ])
+  })
+
   it("round-trips a full Insights query through the URL", () => {
     const search = {
       range: "7d",

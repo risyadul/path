@@ -202,6 +202,33 @@ describe("saved reports", () => {
     expect(router.state.location.search).not.toHaveProperty("report")
   })
 
+  it("explains the saved report limit instead of blaming the connection", async () => {
+    installApi({
+      "GET /me": me,
+      "POST /projects/p1/insights": insightsResult,
+      "POST /projects/p1/reports": Response.json(
+        { code: "report_limit", message: "limit" },
+        { status: 409 },
+      ),
+    })
+    const user = userEvent.setup()
+    renderDashboard(url)
+    await screen.findByRole("table")
+    await user.click(screen.getByRole("button", { name: "Save" }))
+    const dialog = await screen.findByRole("dialog", { name: "Save report" })
+    await user.type(
+      within(dialog).getByRole("textbox", { name: "Name" }),
+      "Mine",
+    )
+    await user.click(
+      within(dialog).getByRole("button", { name: "Save report" }),
+    )
+    expect(
+      await screen.findByText(/already has 1,000 saved reports/),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/Check your connection/)).not.toBeInTheDocument()
+  })
+
   it("says why saving is not possible yet", async () => {
     serveReports()
     renderDashboard("/insights?project=p1")

@@ -165,6 +165,7 @@ export function UsersScreen({
         <div className="px-6 py-5">
           <ResultsError
             error={persons.error}
+            tooExpensiveText="This project has too many people to list them all yet. Search for a user ID or device ID instead."
             onRetry={() => {
               void persons.refetch()
             }}

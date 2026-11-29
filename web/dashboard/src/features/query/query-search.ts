@@ -30,12 +30,14 @@ export const GRANULARITIES = ["hour", "day", "week"] as const
 export const DEFAULT_GRANULARITY: Granularity = "day"
 
 export const MAX_FILTERS = 20
-const MAX_TEXT = 200
+/** The API's limits: event names and property keys, and filter values. */
+const MAX_NAME = 255
+export const MAX_VALUE = 1024
 
-/** A non-empty string, trimmed to a sane length. */
+/** A non-empty event name or property key the API accepts. */
 export const nameSchema = z
   .string()
-  .check(z.minLength(1), z.maxLength(MAX_TEXT))
+  .check(z.minLength(1), z.maxLength(MAX_NAME))
 
 export const propertyRefSchema = z.object({
   kind: z.enum(PROPERTY_KINDS),
@@ -47,7 +49,7 @@ export const filterSchema = z.pipe(
     kind: z.enum(PROPERTY_KINDS),
     key: nameSchema,
     op: z.enum(FILTER_OPS),
-    value: z.optional(z.string().check(z.maxLength(MAX_TEXT))),
+    value: z.optional(z.string().check(z.maxLength(MAX_VALUE))),
   }),
   z.transform((filter): Filter => {
     const { kind, key, op } = filter

@@ -1,5 +1,5 @@
 import { Button } from "@/components/ui/button"
-import { ApiError } from "@/lib/api"
+import { ApiError, isApiErrorStatus } from "@/lib/api"
 import { cn } from "@/lib/utils"
 import type { UseQueryResult } from "@tanstack/react-query"
 import { TriangleAlertIcon } from "lucide-react"
@@ -113,7 +113,11 @@ export function ResultsMessage({
   )
 }
 
-function errorText(error: unknown): string {
+const TOO_EXPENSIVE_TEXT =
+  "The query needed too much time or memory. Narrow the date range, filters or breakdown."
+
+function errorText(error: unknown, tooExpensiveText: string): string {
+  if (isApiErrorStatus(error, 422)) return tooExpensiveText
   if (error instanceof ApiError) {
     if (error.details.kind === "network") {
       return "Can't reach Path. Check your connection and try again."
@@ -131,9 +135,12 @@ function errorText(error: unknown): string {
 export function ResultsError({
   error,
   onRetry,
+  tooExpensiveText = TOO_EXPENSIVE_TEXT,
 }: {
   error: unknown
   onRetry: () => void
+  /** What to say when the query hit the API's time or memory cap (HTTP 422). */
+  tooExpensiveText?: string
 }) {
   return (
     <div
@@ -146,7 +153,7 @@ export function ResultsError({
       />
       <p className="flex-1">
         <strong className="font-medium">Couldn&apos;t load results.</strong>{" "}
-        {errorText(error)}
+        {errorText(error, tooExpensiveText)}
       </p>
       <Button variant="outline" size="sm" onClick={onRetry}>
         Try again

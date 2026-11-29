@@ -297,6 +297,21 @@ describe("Insights screen", () => {
     expect(await screen.findByRole("table")).toBeInTheDocument()
   })
 
+  it("asks for a narrower query when one needs too much time or memory", async () => {
+    installApi({
+      "GET /me": me,
+      "POST /projects/p1/insights": Response.json(
+        { code: "query_too_expensive", message: "x" },
+        { status: 422 },
+      ),
+    })
+    renderDashboard(url)
+    const alert = await screen.findByRole("alert")
+    expect(alert).toHaveTextContent(
+      /Narrow the date range, filters or breakdown/,
+    )
+  })
+
   it("has no detectable accessibility problems", async () => {
     installApi({
       "GET /me": me,

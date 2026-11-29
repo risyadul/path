@@ -1,5 +1,6 @@
 import { expectNoAxeViolations } from "@/test/a11y"
 import {
+  apiError,
   defined,
   installApi,
   installLayout,
@@ -129,6 +130,18 @@ describe("Users screen", () => {
       await screen.findByText("Nobody matches “nobody”."),
     ).toBeInTheDocument()
     expect(screen.getByRole("searchbox")).toHaveValue("nobody")
+  })
+
+  it("explains that a project is too large to list everyone", async () => {
+    installApi({
+      "GET /me": me,
+      "GET /projects/p1/persons": apiError(422, "query_too_expensive"),
+    })
+    renderDashboard("/users?project=p1")
+    const alert = await screen.findByRole("alert")
+    expect(alert).toHaveTextContent(/too many people to list them all yet/)
+    expect(alert).toHaveTextContent(/Search for a user ID or device ID/)
+    expect(alert).not.toHaveTextContent(/date range/)
   })
 
   it("has no detectable accessibility problems", async () => {

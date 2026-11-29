@@ -23,7 +23,7 @@ import {
   type ReactNode,
   type SubmitEvent,
 } from "react"
-import { MAX_FILTERS } from "./query-search"
+import { MAX_FILTERS, MAX_VALUE } from "./query-search"
 
 export const OP_LABELS: Record<FilterOp, string> = {
   eq: "is",
@@ -155,7 +155,7 @@ function FilterEditor({
               spellCheck={false}
               className="font-mono text-xs md:text-xs"
               value={value}
-              maxLength={200}
+              maxLength={MAX_VALUE}
               onChange={(inputEvent) => {
                 setValue(inputEvent.target.value)
               }}

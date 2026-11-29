@@ -9,7 +9,7 @@ import {
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { formatDateTime } from "@/features/analysis/format"
-import { isApiErrorStatus } from "@/lib/api"
+import { apiErrorCode, ApiError, isApiErrorStatus } from "@/lib/api"
 import { reportQueryOf } from "@/features/query/query-search"
 import { ComboboxList, PickerPopover } from "@/features/pickers/combobox"
 import {
@@ -26,6 +26,19 @@ import { useId, useMemo, useState, type SubmitEvent } from "react"
 import { toast } from "sonner"
 
 const MAX_NAME_LENGTH = 120
+
+function saveErrorText(error: unknown): string {
+  if (isApiErrorStatus(error, 403)) {
+    return "You can open this project's reports but not change them. Ask a project admin for edit access."
+  }
+  if (apiErrorCode(error) === "report_limit") {
+    return "This project already has 1,000 saved reports, the most it can hold. Open an existing report and save your changes to it instead."
+  }
+  if (error instanceof ApiError && error.details.kind === "http") {
+    return "Path couldn't save the report. Try again in a moment."
+  }
+  return "Check your connection and try again."
+}
 
 /** JSON with sorted keys, so stored and current queries compare by content. */
 export function stableStringify(value: unknown): string {
@@ -170,9 +183,7 @@ export function SavedReports<S extends SearchWithReport>({
   }
   const onFailed = (error: unknown) => {
     toast.error("Couldn't save the report", {
-      description: isApiErrorStatus(error, 403)
-        ? "You can open this project's reports but not change them. Ask a project admin for edit access."
-        : "Check your connection and try again.",
+      description: saveErrorText(error),
     })
   }
 
