@@ -5,6 +5,7 @@ ENV CGO_ENABLED=0 GOTOOLCHAIN=local
 COPY spec/go.mod spec/go.sum /src/spec/
 COPY server/go.mod server/go.sum ./
 RUN go mod download
+COPY spec /src/spec
 COPY server/internal ./internal
 COPY server/api ./api
 RUN go build -trimpath -ldflags="-s -w" -o /out/api ./api
