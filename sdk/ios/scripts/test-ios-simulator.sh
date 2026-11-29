@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs PathAutocaptureTests (UIKit code paths) on an iOS Simulator.
+# Runs PathAutocaptureTests and PathReplayTests (UIKit code paths) on an iOS Simulator.
 #
 # The test bundle is built with xcodebuild and run with `simctl spawn … xctest` rather than
 # `xcodebuild test`, because Swift packages have no host app and the IDE runner connection is
@@ -28,9 +28,11 @@ xcodebuild -scheme Path-Package -destination "id=$device" \
 xcrun simctl boot "$device" 2>/dev/null || true
 xcrun simctl bootstatus "$device" -b >/dev/null
 
-SIMCTL_CHILD_DYLD_FRAMEWORK_PATH="$products:$products/PackageFrameworks:$platform/Library/Frameworks" \
-  SIMCTL_CHILD_DYLD_LIBRARY_PATH="$products:$platform/usr/lib" \
-  xcrun simctl spawn "$device" "$platform/Library/Xcode/Agents/xctest" \
-  "$products/PathAutocaptureTests.xctest" 2>&1 | tee .build/ios-simulator-tests.log
-
-grep -q "^✔ Test run with" .build/ios-simulator-tests.log
+for bundle in PathAutocaptureTests PathReplayTests; do
+  log=".build/ios-simulator-$bundle.log"
+  SIMCTL_CHILD_DYLD_FRAMEWORK_PATH="$products:$products/PackageFrameworks:$platform/Library/Frameworks" \
+    SIMCTL_CHILD_DYLD_LIBRARY_PATH="$products:$platform/usr/lib" \
+    xcrun simctl spawn "$device" "$platform/Library/Xcode/Agents/xctest" \
+    "$products/$bundle.xctest" 2>&1 | tee "$log"
+  grep -q "^✔ Test run with" "$log"
+done

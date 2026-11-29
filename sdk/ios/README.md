@@ -8,7 +8,7 @@ Path is a Swift package for iOS 15 and later. It uses Swift 6 language mode, whi
 | `PathAutocapture` | Taps, screens, and failed HTTP requests |
 | `PathReplay` | Session replay |
 
-`PathAutocapture` and `PathReplay` depend on `PathCore`. All three targets build with their corresponding test targets. `PathReplay` has no public API yet.
+`PathAutocapture` depends on `PathCore`; `PathReplay` depends on both, reusing autocapture's touch hook and view markers as the Android SDK does. All three targets build with their corresponding test targets.
 
 ## Usage
 
@@ -39,7 +39,7 @@ Path.identify("user-123", traits: ["plan": "pro"])
 
 `PathCoreTests` and `PathAutocaptureTests` read the shared contract in `spec/`. A small test-only JSON Schema validator in the `PathTestSupport` target (not part of any product) supports exactly the keywords those schemas use. It is checked against every fixture before it validates the batches and events the SDK produces against `spec/schema/v1/conformance/`. Delivery tests stub the network with `URLProtocol`.
 
-The UIKit capture code compiles only for iOS. `swift test` runs the platform-independent autocapture tests on macOS; `scripts/test-ios-simulator.sh` builds the package for the simulator and runs `PathAutocaptureTests` there with `simctl spawn … xctest`, because Swift packages have no host app for `xcodebuild test`. Set `PATH_IOS_SIMULATOR` to a device UDID to choose the simulator.
+The UIKit capture code compiles only for iOS. `swift test` runs the platform-independent autocapture and replay tests on macOS; `scripts/test-ios-simulator.sh` builds the package for the simulator and runs `PathAutocaptureTests` and `PathReplayTests` there with `simctl spawn … xctest`, because Swift packages have no host app for `xcodebuild test`. Without a host app there is no `UIApplication`: replay's capture tests draw with `CALayer.render(in:)` instead of `drawHierarchy`, and the SwiftUI masking test and the full-capture timing test are skipped. Set `PATH_IOS_SIMULATOR` to a device UDID to choose the simulator.
 
 ## Autocapture
 
@@ -60,7 +60,7 @@ Captured events follow the same consent, queue, and kill switch as every other e
 - **Privacy.** Text is never read from text inputs (any `UITextInput`, including secure fields) or from a view with `view.pathMasked = true` or anything inside it; their accessibility labels are dropped too. Cells never report an accessibility label because UIKit builds it from their subviews. Path only walks up the `superview` chain and never into subviews.
 - **Frustration signals** are sent on every tap and long press as `"true"`/`"false"` strings, because event properties are strings: `$rage_tap` is `"true"` on the third and later taps within 1 s and 30 pt of each other (long presses are never rage taps), and `$dead_tap` is `"true"` when no interactive view received the touch (never inside SwiftUI hosting views, which handle taps internally).
 - **Screens.** `install` hooks `UIViewController.viewDidAppear(_:)` (UIKit first) and records `screen` events. It skips navigation, tab bar, page, and split view controllers, controllers defined by the OS (alerts, system pickers, `UIHostingController`), children embedded in other containers, and a controller that reappears with no other screen in between. The name is the class name without module or generic arguments, unless the controller adopts `PathScreenNameProviding` (`pathScreenName`; nil hides it, a name overrides every skip rule).
-- **SwiftUI.** `.pathScreen("Home")` records a screen on appear. `.pathId("pay")` sets the accessibility identifier and `.pathMask(id:)` adds the `path-mask` marker to it; Path sees them where SwiftUI backs the view with a UIKit view.
+- **SwiftUI.** `.pathScreen("Home")` records a screen on appear. `.pathId("pay")` sets the accessibility identifier and `.pathMask(id:)` adds the `path-mask` marker to it; Path sees them where SwiftUI backs the view with a UIKit view. `.pathMask(id:)` also places a transparent `pathMasked` view behind the content, so session replay paints over it.
 - **Failed requests.** Opt in per session or task; Path never swizzles `URLSession` or registers a `URLProtocol`:
 
   ```swift
@@ -73,6 +73,26 @@ Captured events follow the same consent, queue, and kill switch as every other e
 
   Responses with status 400–599 become `$network_error` events (`type: network_error`) with the method, the path without query or fragment (segments that look like IDs, UUIDs, emails, or tokens become `:id`), the status, the duration from the task metrics, and a `$host` property. Transport errors have no status and are not recorded. Every delegate callback is forwarded to the wrapped delegate.
 - **Cost.** Taps and screens are measured with the shared main-thread budget (0.5 ms per call, 2% of the trailing second for the whole SDK). The main thread only walks the `superview` chain into an immutable snapshot; selector building, truncation, and JSON encoding run on the SDK queue. When the rolling budget is used up, taps are skipped rather than captured partially. A 35-level chain measured a p95 of about 0.08 ms per tap in a Debug build on the iOS Simulator (Apple M4 Pro). Any internal error trips the process-wide kill switch.
+
+## Session replay
+
+```swift
+import PathReplay
+
+PathReplay.install()  // main thread, once, after Path.setup
+Path.optInReplay()    // separate consent; Path.optIn() is needed as well
+```
+
+Replay records masked screenshots of the key window, the touch trail, and screen and event markers into `spec/replay/v1/replay.proto` chunks.
+
+- **When it records.** Only while `Path.setup` ran, the user opted in to analytics and to replay (`Path.optInReplay()`/`optOutReplay()`, also `PathReplay.optIn()`/`optOut()`; stored on the device, off by default), `/v1/config` enables replay, the session is sampled, and the device is on Wi-Fi or Ethernet (cellular only when `cellular_allowed`). Sampling is sticky per session and identical on every SDK: the first 8 bytes of SHA-256(lowercase session ID), big-endian, divided by 2^64, below `sample_rate`. Opting out of either consent deletes every unsent chunk.
+- **Capture.** `layoutSubviews` only sets a dirty flag; touches, keyboard changes, and screen events mark the screen dirty too. A run-loop observer and a default-mode timer capture after a change, at most `max_fps` per second (1 by default), never while scrolling, and only when the main thread was idle and the last run-loop iteration was not slow. `drawHierarchy(in:afterScreenUpdates: false)` draws into a pooled bitmap at most 360 px wide (1 px per point or less).
+- **Masking.** One pass over the view tree collects rectangles to paint over: labels with text, text fields and text views, image views with non-symbol images, `WKWebView`, and SwiftUI text and image layers. Secure entry (`isSecureTextEntry`, password and one-time-code content types) is always masked. `view.pathMasked` (or the `path-mask` identifier, or SwiftUI `.pathMask()`) masks a subtree; `view.pathUnmasked` (or `path-unmask`, or SwiftUI `.pathReplayUnmask()`) shows one; a mask wins on the same view. Remote masking rules from `/v1/config` apply by class, `path_id`, or selector. A mask rule this SDK cannot apply masks the whole window and is counted as `path.config.masking_rule_fallback`; an unmask rule it cannot fully parse is dropped. Masks are painted as solid blocks covering each whole view on the replay queue, before the frame is hashed or encoded, so unmasked pixels of a masked view never reach JPEG data.
+- **Secure screens.** When the window, or the view of the visible view controller (following presentations, navigation and tab bar controllers), is `pathMasked`, nothing is drawn: replay records one empty frame with `IMAGE_FORMAT_UNSPECIFIED`, which players show as a hidden screen.
+- **Chunks and queue.** Records are chunked at 64 KiB (1 MiB hard cap) or 30 s, gzipped, and stored as files in Application Support (excluded from backup, `completeUntilFirstUserAuthentication` on iOS), at most 20 MB and 7 days, oldest dropped first. Chunk indexes increase per session and survive relaunches.
+- **Upload.** `POST {endpoint}/v1/replay`, oldest first, with PathCore's response rules: 2xx deletes; 401, 403, 404, and 407 pause uploads for the process and keep the files; 408, 429, 5xx, and network failures keep the file and back off with jitter, honouring `Retry-After`; any other 4xx (including 413) drops the chunk. Resending a chunk replaces it on the server.
+- **Cost.** Each capture is measured with the shared main-thread budget: at most 4 ms per capture and 2% of the trailing second for the whole SDK. When the rolling budget is used up, the capture waits. The hierarchy pass stops early if the draw would no longer fit; a capture over 4 ms is thrown away, never encoded, and after three of them (or five aborted passes in a row) replay stops for the session. JPEG encoding, hashing, chunking, storage, and upload run on a utility queue. On the iOS Simulator (Debug, Apple M4 Pro), the hierarchy pass over 961 views measured p95 0.6 ms. `drawHierarchy` itself cannot run in the hostless test runner; in a throwaway host app it cost about 19 ms even for an empty window and p95 28 ms for 961 views at one capture every 250 ms, so on the simulator every capture exceeds the 4 ms budget and replay stops for the session. Device numbers are still to be measured.
+- **Privacy manifest.** `PathReplay` ships its own `PrivacyInfo.xcprivacy` declaring product interaction and other usage data (screen recordings), linked to the user, not used for tracking, for analytics.
 
 ## Main-thread budget
 

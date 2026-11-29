@@ -1,0 +1,266 @@
+#if canImport(UIKit) && !os(watchOS)
+  import PathAutocapture
+  import PathCore
+  import QuartzCore
+  import UIKit
+
+  /// The main-thread half of replay: decides when to capture, captures within the budget and
+  /// hands everything else to the pipeline.
+  ///
+  /// Budget: at most 4 ms of main-thread time per capture, measured with the shared
+  /// `MainThreadBudget` (2% of the trailing second across all Path modules). The hierarchy pass
+  /// stops early when the draw would no longer fit. A capture over budget is thrown away, never
+  /// encoded; after three of them, replay stops for the session.
+  @MainActor
+  final class ReplayRecorder {
+    static let maxCaptureNanoseconds: UInt64 = 4_000_000
+    static let maxStrikes = 3
+    /// Consecutive aborted hierarchy passes (too many views to finish in time) before replay
+    /// stops for the session, since each one costs main-thread time without producing a frame.
+    static let maxConsecutiveAborts = 5
+
+    struct Counters: Equatable {
+      var captures = 0
+      var skippedRollingBudget = 0
+      var skippedInFlight = 0
+      var aborted = 0
+      var overBudget = 0
+      var drawFailures = 0
+      var securePlaceholders = 0
+    }
+
+    let pipeline: ReplayPipeline
+    let budget: MainThreadBudget
+    let scheduler: CaptureScheduler
+    let scanner: HierarchyScanner
+    let capturer: FrameCapturer
+    let touches = TouchRecorder()
+    private(set) var settings: RecordingSettings?
+    private(set) var counters = Counters()
+    /// Main-thread nanoseconds of recent captures, for diagnostics and tests.
+    private(set) var recentCaptureNanoseconds: [UInt64] = []
+    private var isAppActive = true
+    private var isFrameInFlight = false
+    private var strikes = 0
+    private var consecutiveAborts = 0
+    /// Smoothed cost of `drawHierarchy`, to stop the hierarchy pass early enough.
+    private var drawEstimate: UInt64 = 1_500_000
+    private var observers: [NSObjectProtocol] = []
+    private var lifecycle: AppLifecycle?
+    let nowNanoseconds: () -> UInt64
+
+    init(
+      pipeline: ReplayPipeline, budget: MainThreadBudget = .shared,
+      capturer: FrameCapturer = FrameCapturer(),
+      nowNanoseconds: @escaping () -> UInt64 = { DispatchTime.now().uptimeNanoseconds }
+    ) {
+      self.pipeline = pipeline
+      self.budget = budget
+      self.capturer = capturer
+      self.nowNanoseconds = nowNanoseconds
+      scanner = HierarchyScanner(nowNanoseconds: nowNanoseconds)
+      scheduler = CaptureScheduler()
+      scheduler.onCapture = { [unowned self] in captureIfPossible() }
+      touches.onTouch = { [unowned self] in scheduler.markDirty() }
+      touches.handOff = { [pipeline] in pipeline.append($0) }
+    }
+
+    /// Installs the UIKit hooks and lifecycle observers. Throws when a hook cannot be installed.
+    func install() throws {
+      try PathTouchEvents.observe { [weak self] event in self?.touches.observe(event) }
+      try ReplaySwizzler.hookLayoutSubviews()
+      let center = NotificationCenter.default
+      observers.append(
+        center.addObserver(
+          forName: UIApplication.willResignActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in MainActor.assumeIsolated { self?.setAppActive(false) } })
+      observers.append(
+        center.addObserver(
+          forName: UIApplication.keyboardDidShowNotification, object: nil, queue: .main
+        ) { [weak self] _ in MainActor.assumeIsolated { self?.scheduler.markDirty() } })
+      observers.append(
+        center.addObserver(
+          forName: UIApplication.keyboardDidHideNotification, object: nil, queue: .main
+        ) { [weak self] _ in MainActor.assumeIsolated { self?.scheduler.markDirty() } })
+      let pipeline = pipeline
+      lifecycle = AppLifecycle(
+        onForeground: { [weak self] in
+          DispatchQueue.main.async { MainActor.assumeIsolated { self?.setAppActive(true) } }
+          pipeline.enterForeground()
+        },
+        onBackground: { [weak self] done in
+          DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+              self?.setAppActive(false)
+              self?.touches.flush()
+              pipeline.enterBackground(done: done)
+            }
+          }
+        })
+      isAppActive = UIApplication.shared.applicationState == .active
+    }
+
+    func apply(_ decision: ReplayDecision) {
+      let next = decision.settings
+      if next?.sessionID != settings?.sessionID {
+        strikes = 0
+        consecutiveAborts = 0
+      }
+      settings = next
+      guard let next, !PathKillSwitch.isTripped else { return stopRecording() }
+      scanner.traits.setRules(next.rules)
+      touches.isEnabled = true
+      scheduler.start(maxFPS: next.maxFPS)
+    }
+
+    func screenChanged() {
+      scheduler.markDirty()
+    }
+
+    private func stopRecording() {
+      touches.flush()
+      touches.isEnabled = false
+      touches.reset()
+      scheduler.stop()
+    }
+
+    private func setAppActive(_ isActive: Bool) {
+      isAppActive = isActive
+      if isActive { scheduler.markDirty() } else { touches.flush() }
+    }
+
+    // MARK: Capture
+
+    private func captureIfPossible() -> CaptureScheduler.Outcome {
+      guard settings != nil, isAppActive else { return .finished }
+      guard !PathKillSwitch.isTripped else {
+        stopRecording()
+        return .finished
+      }
+      guard !isFrameInFlight else {
+        counters.skippedInFlight += 1
+        return .retry
+      }
+      guard let window = Self.keyWindow() else { return .finished }
+      touches.window = window
+      guard !budget.isRollingBudgetExceeded() else {
+        counters.skippedRollingBudget += 1
+        return .retry
+      }
+      touches.flush()
+      return capture(window)
+    }
+
+    /// Captures `window` now, within the per-capture budget.
+    @discardableResult
+    func capture(_ window: UIWindow) -> CaptureScheduler.Outcome {
+      if Self.isSecureScreen(window) {
+        // Nothing is drawn, so no pixels of the screen exist anywhere.
+        counters.securePlaceholders += 1
+        pipeline.submitSecurePlaceholder(
+          timestampMs: ReplayPipeline.milliseconds(Date()),
+          viewport: ReplayViewport(
+            width: Float(window.bounds.width), height: Float(window.bounds.height)))
+        return .finished
+      }
+      let (frame, report) = budget.measure(maxCallNanoseconds: Self.maxCaptureNanoseconds) {
+        captureFrame(window)
+      }
+      counters.captures += 1
+      recordTiming(report.elapsedNanoseconds)
+      if report.isCallBudgetExceeded {
+        counters.overBudget += 1
+        if let frame { capturer.recycle(frame.bitmap) }
+        strike("capture_over_budget")
+        return .finished
+      }
+      guard let frame else { return .finished }
+      isFrameInFlight = true
+      let bitmap = frame.bitmap
+      pipeline.submit(frame) { [weak self] in
+        self?.isFrameInFlight = false
+        self?.capturer.recycle(bitmap)
+      }
+      return .finished
+    }
+
+    private func captureFrame(_ window: UIWindow) -> CapturedFrame? {
+      let start = nowNanoseconds()
+      guard let geometry = FrameCapturer.geometry(for: window.bounds) else { return nil }
+      let deadline = start + Self.maxCaptureNanoseconds - min(drawEstimate, 3_000_000)
+      let scan = scanner.scan(window, deadline: deadline)
+      if scan.isAborted {
+        counters.aborted += 1
+        consecutiveAborts += 1
+        if consecutiveAborts >= Self.maxConsecutiveAborts {
+          strike("hierarchy_too_large", force: true)
+        }
+        return nil
+      }
+      consecutiveAborts = 0
+      let drawStart = nowNanoseconds()
+      guard let bitmap = capturer.draw(window, geometry: geometry) else {
+        counters.drawFailures += 1
+        return nil
+      }
+      let drawCost = nowNanoseconds() - drawStart
+      drawEstimate = (drawEstimate * 3 + drawCost) / 4
+      let scale = geometry.scale
+      let masks = scan.masks.map {
+        CGRect(
+          x: $0.minX * scale, y: $0.minY * scale, width: $0.width * scale, height: $0.height * scale
+        )
+      }
+      let bounds = window.bounds
+      return CapturedFrame(
+        bitmap: bitmap, masks: masks, timestampMs: ReplayPipeline.milliseconds(Date()),
+        viewport: ReplayViewport(width: Float(bounds.width), height: Float(bounds.height)),
+        pxPerPoint: Float(scale))
+    }
+
+    private func strike(_ reason: String, force: Bool = false) {
+      strikes = force ? Self.maxStrikes : strikes + 1
+      guard strikes >= Self.maxStrikes else { return }
+      pipeline.disableForSession(reason: reason)
+      settings = nil
+      stopRecording()
+    }
+
+    private func recordTiming(_ nanoseconds: UInt64) {
+      if recentCaptureNanoseconds.count >= 128 { recentCaptureNanoseconds.removeFirst() }
+      recentCaptureNanoseconds.append(nanoseconds)
+    }
+
+    /// A screen the app marked secure: the window, or the view of the visible view controller
+    /// (following presentations, navigation and tab bar controllers), is `pathMasked`. Replay
+    /// records a hidden-screen placeholder for it instead of drawing the window.
+    static func isSecureScreen(_ window: UIWindow) -> Bool {
+      if window.pathMasked { return true }
+      var controller = window.rootViewController
+      var depth = 0
+      while let current = controller, depth < 16 {
+        depth += 1
+        if current.viewIfLoaded?.pathMasked == true { return true }
+        if let presented = current.presentedViewController, !presented.isBeingDismissed {
+          controller = presented
+        } else if let navigation = current as? UINavigationController {
+          controller = navigation.topViewController
+        } else if let tabs = current as? UITabBarController {
+          controller = tabs.selectedViewController
+        } else {
+          controller = nil
+        }
+      }
+      return false
+    }
+
+    static func keyWindow() -> UIWindow? {
+      for scene in UIApplication.shared.connectedScenes
+      where scene.activationState == .foregroundActive {
+        guard let scene = scene as? UIWindowScene else { continue }
+        if let window = scene.windows.first(where: \.isKeyWindow) { return window }
+      }
+      return nil
+    }
+  }
+#endif
