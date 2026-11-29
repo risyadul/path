@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -23,6 +25,7 @@ type fakeSettings struct {
 	mu    sync.Mutex
 	saved map[string]projectSettings
 	by    string
+	saves int
 }
 
 func (f *fakeSettings) ProjectSettings(_ context.Context, projectID string) (projectSettings, error) {
@@ -34,10 +37,17 @@ func (f *fakeSettings) ProjectSettings(_ context.Context, projectID string) (pro
 	return defaultSettings(), nil
 }
 
-func (f *fakeSettings) SaveProjectSettings(_ context.Context, projectID, userID string, s projectSettings) (projectSettings, error) {
+func (f *fakeSettings) SaveProjectSettings(_ context.Context, projectID, userID string, expected *string, s projectSettings) (projectSettings, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	stamp := "2026-11-29T12:00:00Z"
+	current, exists := f.saved[projectID]
+	switch {
+	case expected == nil && exists, expected != nil && !exists,
+		expected != nil && exists && *current.UpdatedAt != *expected:
+		return projectSettings{}, errSettingsConflict
+	}
+	f.saves++
+	stamp := fmt.Sprintf("2026-11-29T12:00:%02dZ", f.saves)
 	s.UpdatedAt = &stamp
 	f.saved[projectID] = s
 	f.by = userID
@@ -258,7 +268,8 @@ func TestSettingsRoles(t *testing.T) {
 	valid := `{"replay":{"enabled":true,"sample_rate":0.25,"max_fps":2,"quality_wifi":"high","quality_cellular":"low",
 		"cellular_allowed":false,"retention_days":14},"masking_rules":[ {"match":{"path_id":"promo"}, "action":"unmask"} ],
 		"blocked_app_versions":["1.0.0"],"kill_switch":false}`
-	response = ts.do(request{method: "PUT", cookie: cookie, csrf: true, path: path, body: valid})
+	etag := response.Header().Get("ETag")
+	response = ts.do(request{method: "PUT", cookie: cookie, csrf: true, path: path, body: valid, headers: map[string]string{"If-Match": etag}})
 	if response.Code != 200 || ts.settings.by != testUserID {
 		t.Fatalf("save: HTTP %d %s", response.Code, response.Body)
 	}
@@ -272,7 +283,9 @@ func TestSettingsRoles(t *testing.T) {
 		t.Fatalf("cutoff %v", ts.replays.lastQuery.cutoff)
 	}
 
-	if response := ts.do(request{method: "PUT", cookie: cookie, csrf: true, path: "/api/v1/projects/" + viewerProject + "/settings", body: valid}); response.Code != 403 {
+	etag = response.Header().Get("ETag")
+	if response := ts.do(request{method: "PUT", cookie: cookie, csrf: true, path: "/api/v1/projects/" + viewerProject + "/settings", body: valid,
+		headers: map[string]string{"If-Match": `"none"`}}); response.Code != 403 {
 		t.Fatalf("viewer: HTTP %d", response.Code)
 	}
 	if response := ts.do(request{method: "GET", cookie: cookie, path: "/api/v1/projects/" + viewerProject + "/settings"}); response.Code != 200 {
@@ -297,9 +310,47 @@ func TestSettingsRoles(t *testing.T) {
 		"not JSON":              `{`,
 	}
 	for name, body := range invalidBodies {
-		if response := ts.do(request{method: "PUT", cookie: cookie, csrf: true, path: path, body: body}); response.Code != 400 {
+		if response := ts.do(request{method: "PUT", cookie: cookie, csrf: true, path: path, body: body, headers: map[string]string{"If-Match": etag}}); response.Code != 400 {
 			t.Errorf("%s: HTTP %d %s", name, response.Code, response.Body)
 		}
+	}
+}
+
+// Concurrent editors cannot overwrite each other's settings.
+func TestSettingsRequireIfMatch(t *testing.T) {
+	ts := newTestServer(t)
+	cookie := ts.login(t)
+	path := "/api/v1/projects/" + testProjectID + "/settings"
+	body := `{"replay":{"enabled":false,"sample_rate":0,"max_fps":1,"quality_wifi":"medium","quality_cellular":"low",
+		"cellular_allowed":false,"retention_days":30},"masking_rules":[],"blocked_app_versions":[],"kill_switch":true}`
+	put := func(ifMatch string) *httptest.ResponseRecorder {
+		headers := map[string]string{}
+		if ifMatch != "" {
+			headers["If-Match"] = ifMatch
+		}
+		return ts.do(request{method: "PUT", cookie: cookie, csrf: true, path: path, body: body, headers: headers})
+	}
+	get := ts.do(request{method: "GET", cookie: cookie, path: path})
+	if get.Header().Get("ETag") != `"none"` {
+		t.Fatalf("ETag of unsaved settings %q", get.Header().Get("ETag"))
+	}
+	if response := put(""); response.Code != 428 || !strings.Contains(response.Body.String(), `"precondition_required"`) {
+		t.Fatalf("without If-Match: HTTP %d %s", response.Code, response.Body)
+	}
+	first := put(`"none"`)
+	if first.Code != 200 || first.Header().Get("ETag") != `"2026-11-29T12:00:01Z"` {
+		t.Fatalf("first save: HTTP %d, ETag %q", first.Code, first.Header().Get("ETag"))
+	}
+	for _, stale := range []string{`"none"`, `"2026-11-29T11:00:00Z"`, `W/"2026-11-29T12:00:01Z"`, `*`, `garbage`} {
+		if response := put(stale); response.Code != 409 || !strings.Contains(response.Body.String(), `"settings_conflict"`) {
+			t.Fatalf("If-Match %s: HTTP %d %s", stale, response.Code, response.Body)
+		}
+	}
+	if response := put(first.Header().Get("ETag")); response.Code != 200 || response.Header().Get("ETag") != `"2026-11-29T12:00:02Z"` {
+		t.Fatalf("second save: HTTP %d %s", response.Code, response.Body)
+	}
+	if get := ts.do(request{method: "GET", cookie: cookie, path: path}); get.Header().Get("ETag") != `"2026-11-29T12:00:02Z"` {
+		t.Fatalf("ETag after saves %q", get.Header().Get("ETag"))
 	}
 }
 

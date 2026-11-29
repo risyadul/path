@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/risyadul/path/spec"
@@ -54,11 +55,20 @@ func defaultSettings() projectSettings {
 	}
 }
 
+// errSettingsConflict reports a save whose If-Match no longer matches.
+var errSettingsConflict = errors.New("project settings changed since they were read")
+
+// noSettingsVersion is the ETag value of a project that has no saved row.
+const noSettingsVersion = "none"
+
 // settingsStore persists Postgres project_settings.
 type settingsStore interface {
 	// ProjectSettings returns defaultSettings for a project without a row.
 	ProjectSettings(ctx context.Context, projectID string) (projectSettings, error)
-	SaveProjectSettings(ctx context.Context, projectID, userID string, s projectSettings) (projectSettings, error)
+	// SaveProjectSettings writes s only when the stored row still has
+	// updated_at == *expected, or, with a nil expected, when there is no row
+	// yet. Otherwise it returns errSettingsConflict.
+	SaveProjectSettings(ctx context.Context, projectID, userID string, expected *string, s projectSettings) (projectSettings, error)
 	// ReplayRetentions lists every project with its replay retention in days.
 	ReplayRetentions(ctx context.Context) (map[string]int, error)
 }
@@ -115,16 +125,58 @@ func truncateMessage(message string, limit int) string {
 	return string(runes[:limit]) + "…"
 }
 
+// settingsETag is the quoted updated_at, or "none" before the first save.
+func settingsETag(s projectSettings) string {
+	if s.UpdatedAt == nil {
+		return `"` + noSettingsVersion + `"`
+	}
+	return `"` + *s.UpdatedAt + `"`
+}
+
+// unmatchedVersion is a version no settings row ever has.
+const unmatchedVersion = "0001-01-01T00:00:00Z"
+
+// expectedVersion reads If-Match. ok is false when the header is missing.
+// A nil expected means "no row yet" ("none"); a value that is not one of
+// our ETags (weak, unquoted, "*") becomes unmatchedVersion and conflicts.
+func expectedVersion(r *http.Request) (expected *string, ok bool) {
+	values := r.Header.Values("If-Match")
+	if len(values) == 0 {
+		return nil, false
+	}
+	tag := strings.TrimSpace(strings.Join(values, ","))
+	version, quoted := strings.CutPrefix(tag, `"`)
+	version, closed := strings.CutSuffix(version, `"`)
+	switch {
+	case !quoted || !closed:
+		version = unmatchedVersion
+	case version == noSettingsVersion:
+		return nil, true
+	default:
+		if _, err := time.Parse(time.RFC3339Nano, version); err != nil {
+			version = unmatchedVersion
+		}
+	}
+	return &version, true
+}
+
 func (a *api) getSettings(w http.ResponseWriter, r *http.Request, _ user, projectID string) {
 	settings, err := a.settings.ProjectSettings(r.Context(), projectID)
 	if err != nil {
 		writeInternal(w, a.logger, r, err)
 		return
 	}
+	w.Header().Set("ETag", settingsETag(settings))
 	writeJSON(w, http.StatusOK, settings)
 }
 
 func (a *api) putSettings(w http.ResponseWriter, r *http.Request, current user, projectID string) {
+	expected, ok := expectedVersion(r)
+	if !ok {
+		writeError(w, http.StatusPreconditionRequired, "precondition_required",
+			"Send If-Match with the ETag from GET /settings so a concurrent change is not overwritten.")
+		return
+	}
 	var body projectSettings
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxSettingsBody))
 	decoder.DisallowUnknownFields()
@@ -142,11 +194,17 @@ func (a *api) putSettings(w http.ResponseWriter, r *http.Request, current user, 
 		writeRequestError(w, err)
 		return
 	}
-	saved, err := a.settings.SaveProjectSettings(r.Context(), projectID, current.ID, valid)
+	saved, err := a.settings.SaveProjectSettings(r.Context(), projectID, current.ID, expected, valid)
+	if errors.Is(err, errSettingsConflict) {
+		writeError(w, http.StatusConflict, "settings_conflict",
+			"The settings changed since you loaded them. Reload them and apply your change again.")
+		return
+	}
 	if err != nil {
 		writeInternal(w, a.logger, r, err)
 		return
 	}
+	w.Header().Set("ETag", settingsETag(saved))
 	writeJSON(w, http.StatusOK, saved)
 }
 
@@ -187,25 +245,36 @@ func (s postgresStore) ProjectSettings(ctx context.Context, projectID string) (p
 	return found, nil
 }
 
-func (s postgresStore) SaveProjectSettings(ctx context.Context, projectID, userID string, in projectSettings) (projectSettings, error) {
+func (s postgresStore) SaveProjectSettings(ctx context.Context, projectID, userID string, expected *string, in projectSettings) (projectSettings, error) {
 	blocked, err := json.Marshal(in.BlockedAppVersions)
 	if err != nil {
 		return projectSettings{}, fmt.Errorf("encode blocked_app_versions: %w", err)
 	}
-	saved, err := scanSettings(s.db.QueryRowContext(ctx, `INSERT INTO project_settings AS s (project_id,
-		replay_enabled, sample_rate, max_fps, quality_wifi, quality_cellular, cellular_allowed,
-		masking_rules, blocked_app_versions, kill_switch, retention_days, updated_by)
-	VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, ARRAY(SELECT jsonb_array_elements_text($9::jsonb)), $10, $11, $12)
-	ON CONFLICT (project_id) DO UPDATE SET
-		replay_enabled = EXCLUDED.replay_enabled, sample_rate = EXCLUDED.sample_rate, max_fps = EXCLUDED.max_fps,
-		quality_wifi = EXCLUDED.quality_wifi, quality_cellular = EXCLUDED.quality_cellular,
-		cellular_allowed = EXCLUDED.cellular_allowed, masking_rules = EXCLUDED.masking_rules,
-		blocked_app_versions = EXCLUDED.blocked_app_versions, kill_switch = EXCLUDED.kill_switch,
-		retention_days = EXCLUDED.retention_days, updated_by = EXCLUDED.updated_by
-	RETURNING `+settingsColumns,
-		projectID, in.Replay.Enabled, in.Replay.SampleRate, in.Replay.MaxFPS, in.Replay.QualityWifi,
+	args := []any{projectID, in.Replay.Enabled, in.Replay.SampleRate, in.Replay.MaxFPS, in.Replay.QualityWifi,
 		in.Replay.QualityCellular, in.Replay.CellularAllowed, string(in.MaskingRules), string(blocked),
-		in.KillSwitch, in.Replay.RetentionDays, userID))
+		in.KillSwitch, in.Replay.RetentionDays, userID}
+	var row *sql.Row
+	if expected == nil {
+		// The first save creates the row; a concurrent first save loses.
+		row = s.db.QueryRowContext(ctx, `INSERT INTO project_settings (project_id,
+			replay_enabled, sample_rate, max_fps, quality_wifi, quality_cellular, cellular_allowed,
+			masking_rules, blocked_app_versions, kill_switch, retention_days, updated_by)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, ARRAY(SELECT jsonb_array_elements_text($9::jsonb)), $10, $11, $12)
+		ON CONFLICT (project_id) DO NOTHING
+		RETURNING `+settingsColumns, args...)
+	} else {
+		row = s.db.QueryRowContext(ctx, `UPDATE project_settings SET
+			replay_enabled = $2, sample_rate = $3, max_fps = $4, quality_wifi = $5, quality_cellular = $6,
+			cellular_allowed = $7, masking_rules = $8::jsonb,
+			blocked_app_versions = ARRAY(SELECT jsonb_array_elements_text($9::jsonb)), kill_switch = $10,
+			retention_days = $11, updated_by = $12
+		WHERE project_id = $1 AND updated_at = $13::timestamptz
+		RETURNING `+settingsColumns, append(args, *expected)...)
+	}
+	saved, err := scanSettings(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return projectSettings{}, errSettingsConflict
+	}
 	if err != nil {
 		return projectSettings{}, fmt.Errorf("save project settings: %w", err)
 	}

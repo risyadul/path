@@ -7,6 +7,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -33,39 +34,44 @@ func TestComposeReplayRoundTrip(t *testing.T) {
 	cookie := sessionCookie(headers)
 	base := origin + "/api/v1/projects/" + projectID
 
-	var previous json.RawMessage
-	getJSON(t, client, base+"/settings", cookie, http.StatusOK, &previous)
+	status, headers, previous := apiCall(t, client, "GET", base+"/settings", cookie, "", false)
+	if status != http.StatusOK || headers.Get("ETag") == "" {
+		t.Fatalf("settings returned HTTP %d, ETag %q: %s", status, headers.Get("ETag"), previous)
+	}
+	etag := headers.Get("ETag")
 	t.Cleanup(func() {
 		var restore map[string]any
-		if err := json.Unmarshal(previous, &restore); err != nil {
+		if err := json.Unmarshal([]byte(previous), &restore); err != nil {
 			t.Error(err)
 			return
 		}
 		delete(restore, "updated_at")
 		raw, _ := json.Marshal(restore)
 		// t.Context is already canceled while cleanups run.
-		request, err := http.NewRequestWithContext(context.Background(), http.MethodPut, base+"/settings", bytes.NewReader(raw))
+		ctx := context.Background()
+		current, err := settingsRequest(ctx, client, http.MethodGet, base, cookie, "", nil)
 		if err != nil {
 			t.Error(err)
 			return
 		}
-		request.Header.Set("Cookie", cookie)
-		request.Header.Set("X-Path-CSRF", "1")
-		request.Header.Set("Content-Type", "application/json")
-		response, err := client.Do(request)
+		response, err := settingsRequest(ctx, client, http.MethodPut, base, cookie, current.Header.Get("ETag"), raw)
 		if err != nil {
 			t.Error(err)
 			return
 		}
-		response.Body.Close()
 		if response.StatusCode != http.StatusOK {
 			t.Errorf("restore settings returned HTTP %d", response.StatusCode)
 		}
 	})
 	settings := `{"replay":{"enabled":true,"sample_rate":1,"max_fps":1,"quality_wifi":"medium","quality_cellular":"low",` +
 		`"cellular_allowed":false,"retention_days":30},"masking_rules":[],"blocked_app_versions":[],"kill_switch":false}`
-	if status, _, body := apiCall(t, client, "PUT", base+"/settings", cookie, settings, true); status != http.StatusOK {
-		t.Fatalf("enable replay returned HTTP %d: %s", status, body)
+	response, err := settingsRequest(t.Context(), client, http.MethodPut, base, cookie, etag, []byte(settings))
+	if err != nil || response.StatusCode != http.StatusOK || response.Header.Get("ETag") == etag {
+		t.Fatalf("enable replay: %v, %+v", err, response)
+	}
+	// A second editor still holding the old ETag cannot overwrite the change.
+	if response, err := settingsRequest(t.Context(), client, http.MethodPut, base, cookie, etag, []byte(settings)); err != nil || response.StatusCode != http.StatusConflict {
+		t.Fatalf("stale If-Match: %v, %+v", err, response)
 	}
 
 	sessionID, anonymousID := uuidV7(), uuidV7()
@@ -93,6 +99,15 @@ func TestComposeReplayRoundTrip(t *testing.T) {
 		if status, body := uploadReplay(t, chunk); status != http.StatusOK || !strings.Contains(body, `"accepted"`) {
 			t.Fatalf("upload of chunk %d returned HTTP %d: %s", chunk.ChunkIndex, status, body)
 		}
+	}
+	// The first stored copy wins, and a session keeps one anonymous ID.
+	changed := replayFixtureChunk(sessionID, anonymousID, screen, 1, start.Add(31*time.Second))
+	if status, body := uploadReplay(t, changed); status != http.StatusConflict || !strings.Contains(body, `"chunk_conflict"`) {
+		t.Fatalf("changed resend of chunk 1 returned HTTP %d: %s", status, body)
+	}
+	if status, body := uploadReplay(t, replayFixtureChunk(sessionID, uuidV7(), screen, 2, start.Add(60*time.Second))); status != http.StatusConflict ||
+		!strings.Contains(body, `"session_conflict"`) {
+		t.Fatalf("chunk 2 with another anonymous ID returned HTTP %d: %s", status, body)
 	}
 
 	// Taps on the same screen for the heatmap.
@@ -232,4 +247,24 @@ func uploadReplay(t *testing.T, chunk *replaywire.Chunk) (int, string) {
 	defer response.Body.Close()
 	body, _ := io.ReadAll(response.Body)
 	return response.StatusCode, string(body)
+}
+
+// settingsRequest reads or saves project settings with If-Match.
+func settingsRequest(ctx context.Context, client *http.Client, method, base, cookie, ifMatch string, body []byte) (*http.Response, error) {
+	request, err := http.NewRequestWithContext(ctx, method, base+"/settings", bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Cookie", cookie)
+	if method != http.MethodGet {
+		request.Header.Set("X-Path-CSRF", "1")
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("If-Match", ifMatch)
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	_, err = io.Copy(io.Discard, response.Body)
+	return response, errors.Join(err, response.Body.Close())
 }
