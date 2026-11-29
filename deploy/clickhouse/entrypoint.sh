@@ -2,7 +2,8 @@
 set -euo pipefail
 
 if [[ ! ${CLICKHOUSE_USER:-} =~ ^[a-zA-Z_][a-zA-Z_0-9]*$ ||
-      $CLICKHOUSE_USER == default || $CLICKHOUSE_USER == path_ingest || $CLICKHOUSE_USER == path_query ]]; then
+      $CLICKHOUSE_USER == default || $CLICKHOUSE_USER == path_ingest || $CLICKHOUSE_USER == path_query ||
+      $CLICKHOUSE_USER == path_parity ]]; then
     echo 'Invalid ClickHouse migration user' >&2
     exit 1
 fi

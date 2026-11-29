@@ -59,7 +59,7 @@ func provisionPostgresRole(ctx context.Context, tx pgx.Tx, database, password st
 	return nil
 }
 
-func provisionClickHouseUser(ctx context.Context, client *clickhouse.Client, user, password string, ip netip.Addr, grant, settings string) error {
+func provisionClickHouseUser(ctx context.Context, client *clickhouse.Client, user, password string, ip netip.Addr, grants []string, settings string) error {
 	salt := rand.Text()
 	hash := sha256.Sum256([]byte(password + salt))
 	auth := fmt.Sprintf(" IDENTIFIED WITH sha256_hash BY '%x' SALT '%s' HOST IP '%s'", hash, salt, netip.PrefixFrom(ip, 32))
@@ -67,7 +67,9 @@ func provisionClickHouseUser(ctx context.Context, client *clickhouse.Client, use
 		"CREATE USER IF NOT EXISTS " + user + auth + " DEFAULT DATABASE path" + settings,
 		"ALTER USER " + user + auth + " DEFAULT DATABASE path" + settings,
 		"REVOKE ALL ON *.* FROM " + user,
-		"GRANT " + grant + " ON path.* TO " + user,
+	}
+	for _, grant := range grants {
+		queries = append(queries, "GRANT "+grant+" TO "+user)
 	}
 	for i, query := range queries {
 		if _, err := client.Query(ctx, query); err != nil {

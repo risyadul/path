@@ -21,13 +21,15 @@ const postgresAPIRole = "path_api"
 var clickHouseUserName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z_0-9]*$`)
 
 type config struct {
-	origin              *url.URL
-	admin               string
-	adminPassword       string
-	ingestPassword      string
-	queryPassword       string
-	collectorIP         netip.Addr
-	apiIP               netip.Addr
+	origin         *url.URL
+	admin          string
+	adminPassword  string
+	ingestPassword string
+	queryPassword  string
+	collectorIP    netip.Addr
+	apiIP          netip.Addr
+	// parity is nil unless CLICKHOUSE_PARITY_PASSWORD is set.
+	parity              *parityUser
 	postgres            *pgx.ConnConfig
 	postgresAPIPassword string
 	collector           collectorConfig
@@ -59,7 +61,7 @@ func loadConfig(args []string, getenv func(string) string) (config, error) {
 	adminPassword := getenv("CLICKHOUSE_PASSWORD")
 	ingestPassword := getenv("CLICKHOUSE_INGEST_PASSWORD")
 	queryPassword := getenv("CLICKHOUSE_QUERY_PASSWORD")
-	if !clickHouseUserName.MatchString(admin) || admin == "default" || admin == "path_ingest" || admin == "path_query" ||
+	if !clickHouseUserName.MatchString(admin) || admin == "default" || admin == "path_ingest" || admin == "path_query" || admin == parityUserName ||
 		adminPassword == "" || ingestPassword == "" || queryPassword == "" ||
 		adminPassword == ingestPassword || adminPassword == queryPassword || ingestPassword == queryPassword {
 		return config{}, errors.New("ClickHouse requires a separate admin user and three distinct, nonempty passwords")
@@ -82,6 +84,11 @@ func loadConfig(args []string, getenv func(string) string) (config, error) {
 	}
 	if collectorIP == apiIP || collectorIP == migrateIP || apiIP == migrateIP {
 		return config{}, errors.New("ClickHouse client IPs must be distinct")
+	}
+	parity, err := loadParityUser(getenv, subnet, []string{adminPassword, ingestPassword, queryPassword},
+		[]netip.Addr{collectorIP, apiIP, migrateIP})
+	if err != nil {
+		return config{}, err
 	}
 
 	pgConfig, err := postgres.Config(getenv)
@@ -111,6 +118,7 @@ func loadConfig(args []string, getenv func(string) string) (config, error) {
 		queryPassword:       queryPassword,
 		collectorIP:         collectorIP,
 		apiIP:               apiIP,
+		parity:              parity,
 		postgres:            pgConfig,
 		postgresAPIPassword: apiPassword,
 		collector:           collector,
@@ -165,8 +173,11 @@ func run(ctx context.Context, cfg config) error {
 	if err := migrateClickHouse(ctx, ch, chMigrations); err != nil {
 		return fmt.Errorf("ClickHouse: %w", err)
 	}
-	if err := provisionClickHouseUser(ctx, ch, "path_ingest", cfg.ingestPassword, cfg.collectorIP, "INSERT", ""); err != nil {
+	if err := provisionClickHouseUser(ctx, ch, "path_ingest", cfg.ingestPassword, cfg.collectorIP, []string{"INSERT ON path.*"}, ""); err != nil {
 		return err
 	}
-	return provisionClickHouseUser(ctx, ch, "path_query", cfg.queryPassword, cfg.apiIP, "SELECT", " SETTINGS PROFILE 'path_query_limits'")
+	if err := provisionClickHouseUser(ctx, ch, "path_query", cfg.queryPassword, cfg.apiIP, []string{"SELECT ON path.*"}, " SETTINGS PROFILE 'path_query_limits'"); err != nil {
+		return err
+	}
+	return provisionParityUser(ctx, ch, cfg.parity)
 }

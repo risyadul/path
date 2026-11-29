@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net/netip"
 	"strings"
 	"testing"
 )
@@ -31,6 +32,10 @@ func TestLoadConfig(t *testing.T) {
 		{name: "missing collector password", key: "POSTGRES_COLLECTOR_PASSWORD", wantErr: "POSTGRES_COLLECTOR_PASSWORD"},
 		{name: "collector reuses API password", key: "POSTGRES_COLLECTOR_PASSWORD", value: "postgres-api-test", wantErr: "must differ"},
 		{name: "collector reuses admin password", key: "POSTGRES_COLLECTOR_PASSWORD", value: "postgres-admin-test", wantErr: "must differ"},
+		{name: "parity user as admin", key: "CLICKHOUSE_USER", value: "path_parity", wantErr: "separate admin"},
+		{name: "parity reuses query password", key: "CLICKHOUSE_PARITY_PASSWORD", value: "clickhouse-query-test", wantErr: "CLICKHOUSE_PARITY_PASSWORD"},
+		{name: "parity IP outside network", key: "PATH_PARITY_IP", value: "172.31.243.15", wantErr: "PATH_PARITY_IP"},
+		{name: "parity IP reused", key: "PATH_PARITY_IP", value: "172.31.242.11", wantErr: "PATH_PARITY_IP must differ"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -50,6 +55,8 @@ func TestLoadConfig(t *testing.T) {
 				"POSTGRES_PASSWORD":           "postgres-admin-test",
 				"POSTGRES_API_PASSWORD":       "postgres-api-test",
 				"POSTGRES_COLLECTOR_PASSWORD": "postgres-collector-test",
+				"CLICKHOUSE_PARITY_PASSWORD":  "clickhouse-parity-test",
+				"PATH_PARITY_IP":              "172.31.242.15",
 			}
 			if tt.key != "" {
 				env[tt.key] = tt.value
@@ -66,10 +73,19 @@ func TestLoadConfig(t *testing.T) {
 			}
 			if cfg.collectorIP.String() != env["PATH_COLLECTOR_IP"] || cfg.apiIP.String() != env["PATH_API_IP"] ||
 				cfg.postgres.User != env["POSTGRES_USER"] || cfg.postgresAPIPassword != env["POSTGRES_API_PASSWORD"] ||
-				cfg.collector.password != env["POSTGRES_COLLECTOR_PASSWORD"] || cfg.collector.bootstrap != nil {
+				cfg.collector.password != env["POSTGRES_COLLECTOR_PASSWORD"] || cfg.collector.bootstrap != nil ||
+				cfg.parity == nil || cfg.parity.password != env["CLICKHOUSE_PARITY_PASSWORD"] || cfg.parity.ip.String() != env["PATH_PARITY_IP"] {
 				t.Fatal("migration config did not preserve service endpoints and credentials")
 			}
 		})
+	}
+}
+
+func TestLoadParityUserIsOptional(t *testing.T) {
+	env := map[string]string{"PATH_PARITY_IP": "not an address"}
+	user, err := loadParityUser(func(key string) string { return env[key] }, netip.MustParsePrefix("172.31.242.0/24"), nil, nil)
+	if err != nil || user != nil {
+		t.Fatalf("without a password got %+v, %v; want no parity user", user, err)
 	}
 }
 
