@@ -183,6 +183,9 @@ enum MaskPolicy {
     var isSecure = false
     /// An editable text input; an unmasked ancestor does not unmask it.
     var isTextInput = false
+    /// Content no view property describes (web views, SwiftUI roots, video); an unmasked
+    /// ancestor does not unmask it.
+    var isOpaque = false
     /// Text, images and web content are masked unless something unmasks them.
     var isSensitiveByDefault = false
     var local = MaskMarker.none
@@ -192,12 +195,13 @@ enum MaskPolicy {
 
   /// 1. Secure input → mask. 2. A mask marker or rule on the view itself → mask. 3. An unmask
   /// marker or rule on the view itself → unmask it and its subtree. 4. An unmasked ancestor →
-  /// show, except text inputs. 5. Otherwise sensitive views are masked by default.
+  /// show, except text inputs and opaque content. 5. Otherwise sensitive views are masked by
+  /// default.
   static func resolve(_ inputs: Inputs) -> MaskResolution {
     if inputs.isSecure { return .mask }
     if inputs.local == .mask || inputs.remote == .mask { return .mask }
     if inputs.local == .unmask || inputs.remote == .unmask { return .unmaskSubtree }
-    if inputs.inheritsUnmask, !inputs.isTextInput { return .unmaskSubtree }
+    if inputs.inheritsUnmask, !inputs.isTextInput, !inputs.isOpaque { return .unmaskSubtree }
     return inputs.isSensitiveByDefault ? .mask : .show
   }
 }

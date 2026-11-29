@@ -54,6 +54,22 @@ struct MaskRuleTests {
         == .unmaskSubtree)
   }
 
+  /// Web content, SwiftUI roots and video draw what no view property describes, so only an
+  /// unmask on that view itself reveals them.
+  @Test func inheritedUnmaskNeverRevealsOpaqueContent() {
+    let opaque = MaskPolicy.Inputs(isOpaque: true, isSensitiveByDefault: true)
+    var inherited = opaque
+    inherited.inheritsUnmask = true
+    #expect(MaskPolicy.resolve(opaque) == .mask)
+    #expect(MaskPolicy.resolve(inherited) == .mask)
+    var direct = opaque
+    direct.local = .unmask
+    #expect(MaskPolicy.resolve(direct) == .unmaskSubtree)
+    direct.local = .none
+    direct.remote = .unmask
+    #expect(MaskPolicy.resolve(direct) == .unmaskSubtree)
+  }
+
   @Test func defaultsMaskOnlySensitiveViews() {
     #expect(MaskPolicy.resolve(.init(isSensitiveByDefault: true)) == .mask)
     #expect(MaskPolicy.resolve(.init()) == .show)

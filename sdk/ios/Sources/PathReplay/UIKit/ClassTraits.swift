@@ -4,7 +4,8 @@
   /// What replay needs to know about a view class, computed once per class.
   struct ClassTraits {
     enum Kind {
-      case other, label, textField, textView, imageView, webView, swiftUIDrawing
+      case other, label, textField, textView, imageView, webView, video, swiftUISecure
+      case swiftUIDrawing
     }
 
     var kind: Kind
@@ -12,7 +13,7 @@
     var shortName: String
     /// Short and module-qualified names of the class and its superclasses up to `UIView`.
     var names: [String]
-    /// A class from the SwiftUI module, whose content may be drawn in plain layers.
+    /// A class from the SwiftUI modules, whose content is drawn in plain layers.
     var isSwiftUI: Bool
     /// Remote rules that can match this class.
     var candidates: [Int]
@@ -22,6 +23,14 @@
   @MainActor
   final class ClassTraitsCache {
     private static let webViewClass: AnyClass? = NSClassFromString("WKWebView")
+    private static let videoLayerClasses: [NSObject.Type] =
+      ["AVPlayerLayer", "AVSampleBufferDisplayLayer"].compactMap {
+        NSClassFromString($0) as? NSObject.Type
+      }
+    private static let swiftUIPrefixes = [
+      "SwiftUI.", "_TtC7SwiftUI", "_TtGC7SwiftUI", "SwiftUICore.", "_TtC11SwiftUICore",
+      "_TtGC11SwiftUICore",
+    ]
     private var cache: [ObjectIdentifier: ClassTraits] = [:]
     private(set) var rules = MaskRuleSet.empty
 
@@ -58,8 +67,11 @@
       }
       let full = NSStringFromClass(type)
       let isSwiftUI =
-        full.hasPrefix("SwiftUI.") || full.hasPrefix("_TtC7SwiftUI")
-        || full.hasPrefix("_TtGC7SwiftUI")
+        swiftUIPrefixes.contains(where: full.hasPrefix) || full.contains("UIHostingView")
+      let layerClass = (type as? UIView.Type)?.layerClass as? NSObject.Type
+      // Without generic arguments, which can name other views (`_UIHostingView<SecureField…>`).
+      let shortName = String(describing: type)
+      let baseName = shortName.firstIndex(of: "<").map { String(shortName[..<$0]) } ?? shortName
       let kind: ClassTraits.Kind
       if view is UILabel {
         kind = .label
@@ -71,13 +83,18 @@
         kind = .imageView
       } else if let webView = webViewClass, view.isKind(of: webView) {
         kind = .webView
-      } else if isSwiftUI, full.contains("DrawingView") || full.contains("TextView") {
+      } else if let layerClass, videoLayerClasses.contains(where: { layerClass.isSubclass(of: $0) })
+      {
+        kind = .video
+      } else if isSwiftUI, baseName.contains("Secure") {
+        kind = .swiftUISecure
+      } else if isSwiftUI, baseName.contains("DrawingView") || baseName.contains("TextView") {
         kind = .swiftUIDrawing
       } else {
         kind = .other
       }
       return ClassTraits(
-        kind: kind, shortName: String(describing: type), names: names, isSwiftUI: isSwiftUI,
+        kind: kind, shortName: shortName, names: names, isSwiftUI: isSwiftUI,
         candidates: rules.candidates(forClassNames: names))
     }
   }

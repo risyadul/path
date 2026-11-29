@@ -1,11 +1,17 @@
 #if canImport(UIKit)
   import PathAutocapture
   import PathCore
+  import AVFoundation
   import SwiftUI
+  import WebKit
   import Testing
   import UIKit
 
   @testable import PathReplay
+
+  private final class PlayerView: UIView {
+    override class var layerClass: AnyClass { AVPlayerLayer.self }
+  }
 
   @MainActor
   @Suite("Replay hierarchy masking (UIKit)")
@@ -252,39 +258,120 @@
       #expect(masks(root, in: window, rules: rules) == [window.bounds])
     }
 
-    @Test(
-      .enabled(
-        if: UIKitFixtures.hasApplication,
-        "SwiftUI renders no content layers without a host app (simctl spawn xctest)"))
-    func masksSwiftUITextAndImagesUnlessUnmasked() throws {
+    // MARK: Opaque content
+
+    @Test func webViewIsShownOnlyWhenUnmaskedItself() {
+      let (window, root) = UIKitFixtures.window()
+      let container = UIView(frame: CGRect(x: 0, y: 100, width: 393, height: 600))
+      container.pathUnmasked = true
+      let form = WKWebView(frame: CGRect(x: 0, y: 0, width: 393, height: 300))
+      let heading = UIKitFixtures.label(
+        "Checkout", frame: CGRect(x: 0, y: 320, width: 200, height: 20))
+      container.addSubview(form)
+      container.addSubview(heading)
+      root.addSubview(container)
+
+      var masks = masks(root, in: window)
+      #expect(isMasked(form, masks, in: window))
+      #expect(!isMasked(heading, masks, in: window))
+
+      let rules = UIKitFixtures.rules(
+        #"[{"match":{"selector":"UIView>UIView"},"action":"unmask"}]"#)
+      masks = self.masks(root, in: window, rules: rules)
+      #expect(isMasked(form, masks, in: window), "a rule matching the container is inherited")
+
+      form.pathUnmasked = true
+      #expect(!isMasked(form, self.masks(root, in: window), in: window))
+    }
+
+    @Test func swiftUIRootIsMaskedWholeUnderAnUnmaskedContainer() {
+      let (window, root) = UIKitFixtures.window()
+      let container = UIView(frame: root.bounds)
+      container.pathUnmasked = true
+      root.addSubview(container)
+      let hosting = UIHostingController(
+        rootView: VStack {
+          Text("Balance 12.000.000")
+          SecureField("PIN", text: .constant("1234"))
+        })
+      hosting.view.frame = CGRect(x: 0, y: 100, width: 393, height: 400)
+      container.addSubview(hosting.view)
+      hosting.view.layoutIfNeeded()
+
+      let masks = masks(root, in: window)
+      #expect(isMasked(hosting.view, masks, in: window), "masks: \(masks)")
+
+      hosting.view.pathUnmasked = true
+      #expect(!isMasked(hosting.view, self.masks(root, in: window), in: window))
+    }
+
+    @Test func swiftUIRootIsMaskedWholeByDefault() {
       let (window, _) = UIKitFixtures.window()
       let hosting = UIHostingController(
         rootView: VStack(spacing: 20) {
-          Text("Secret balance 12.000.000").font(.title).frame(width: 300, height: 40)
-          Text("Public heading").font(.title).frame(width: 300, height: 40).pathReplayUnmask()
-          Image(uiImage: UIKitFixtures.photo(size: CGSize(width: 60, height: 60)))
-            .frame(width: 60, height: 60)
+          Text("Public heading").pathReplayUnmask()
+          Text("Secret balance 12.000.000")
+        })
+      window.rootViewController = hosting
+      window.layoutIfNeeded()
+      hosting.view.layoutIfNeeded()
+      // An unmask inside the root does not reveal anything until per-layer masking is proven.
+      let masks = masks(hosting.view, in: window)
+      #expect(masks == [window.convert(hosting.view.bounds, from: hosting.view)])
+    }
+
+    @Test func pathReplayUnmaskOnTheRootRevealsTheSwiftUIRoot() {
+      let (window, _) = UIKitFixtures.window()
+      let hosting = UIHostingController(
+        rootView: VStack(spacing: 20) {
+          Text("Order summary")
           Color.blue.frame(width: 300, height: 40).pathMask()
-        }.frame(width: 393, height: 600, alignment: .top))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .pathReplayUnmask())
       window.rootViewController = hosting
       window.layoutIfNeeded()
       hosting.view.layoutIfNeeded()
       CATransaction.flush()
-
+      let markers = Self.descendants(of: hosting.view).filter { $0.pathUnmasked }
+      guard !markers.isEmpty else {
+        // SwiftUI creates no representable views without a host app.
+        print("PATH_REPLAY_SKIP pathReplayUnmaskOnTheRootRevealsTheSwiftUIRoot: no marker view")
+        return
+      }
       let masks = masks(hosting.view, in: window)
-      let covered = { (rect: CGRect) in masks.contains { $0.intersects(rect) } }
-      // Row frames from the VStack layout: 40 pt rows with 20 pt spacing, centred.
-      let x = (393 - 300) / 2.0
-      let top = try #require(hosting.view.safeAreaInsets.top as CGFloat?)
-      let secret = CGRect(x: x, y: top, width: 300, height: 40).insetBy(dx: 40, dy: 10)
-      let heading = CGRect(x: x, y: top + 60, width: 300, height: 40).insetBy(dx: 40, dy: 10)
-      let image = CGRect(x: (393 - 60) / 2.0, y: top + 120, width: 60, height: 60).insetBy(
-        dx: 10, dy: 10)
-      let colour = CGRect(x: x, y: top + 200, width: 300, height: 40).insetBy(dx: 10, dy: 10)
-      #expect(covered(secret), "masks: \(masks)")
-      #expect(!covered(heading), "masks: \(masks)")
-      #expect(covered(image), "masks: \(masks)")
-      #expect(covered(colour), "masks: \(masks)")
+      #expect(!isMasked(hosting.view, masks, in: window), "masks: \(masks)")
+      let masked = Self.descendants(of: hosting.view).filter { $0.pathMasked }
+      #expect(!masked.isEmpty)
+      for view in masked { #expect(isMasked(view, masks, in: window)) }
+    }
+
+    @Test func videoIsShownOnlyWhenUnmaskedItself() {
+      let (window, root) = UIKitFixtures.window()
+      let container = UIView(frame: root.bounds)
+      container.pathUnmasked = true
+      root.addSubview(container)
+      let player = PlayerView(frame: CGRect(x: 0, y: 100, width: 393, height: 220))
+      let host = UIView(frame: CGRect(x: 0, y: 400, width: 393, height: 220))
+      let layer = AVPlayerLayer()
+      layer.frame = host.bounds
+      host.layer.addSublayer(layer)
+      container.addSubview(player)
+      container.addSubview(host)
+
+      var masks = masks(root, in: window)
+      #expect(isMasked(player, masks, in: window))
+      #expect(isMasked(host, masks, in: window))
+
+      player.pathUnmasked = true
+      host.pathUnmasked = true
+      masks = self.masks(root, in: window)
+      #expect(!isMasked(player, masks, in: window))
+      #expect(!isMasked(host, masks, in: window))
+    }
+
+    private static func descendants(of view: UIView) -> [UIView] {
+      view.subviews.flatMap { [$0] + descendants(of: $0) }
     }
   }
 #endif

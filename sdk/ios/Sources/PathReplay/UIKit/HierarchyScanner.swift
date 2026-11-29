@@ -6,8 +6,15 @@
   /// One O(n) pass over the window's views that collects the rectangles to paint over.
   ///
   /// Masked by default: labels with text, text fields and text views, image views with a
-  /// non-symbol image, web views, and SwiftUI text and image content. Precedence is in
+  /// non-symbol image, web views, video, and SwiftUI hosting views (whole). Precedence is in
   /// `MaskPolicy`; a masked view's subviews are not visited, since its rectangle covers them.
+  ///
+  /// Web views, video and SwiftUI roots draw content no view property describes, so only an
+  /// unmask on that view itself reveals them, never one inherited from a container. A SwiftUI
+  /// root counts as unmasked itself when it is `pathUnmasked`, matches an unmask rule, or its
+  /// root view uses `.pathReplayUnmask()`; SwiftUI content inside it is then shown, except
+  /// secure fields, text inputs and `.pathMask()` views. Until a test with a host app proves
+  /// per-layer masking of SwiftUI content, nothing finer is attempted.
   ///
   /// The frame is drawn from the presentation state (`drawHierarchy(afterScreenUpdates: false)`),
   /// so the pass stops as soon as the window or a visited view has a running animation: during
@@ -30,6 +37,14 @@
     private static let secureContentTypes: Set<UITextContentType> = [
       .password, .newPassword, .oneTimeCode,
     ]
+    /// How far below a SwiftUI root its `.pathReplayUnmask()` marker is looked for.
+    private static let rootMarkerSearchLimit = 64
+    /// How deep layers without a view of their own are searched for video.
+    private static let maxLayerDepth = 3
+    private static let videoLayerClasses: [AnyClass] = [
+      "AVPlayerLayer", "AVSampleBufferDisplayLayer",
+    ]
+    .compactMap(NSClassFromString)
 
     let traits = ClassTraitsCache()
     private let nowNanoseconds: () -> UInt64
@@ -38,9 +53,9 @@
     private var window: UIWindow?
     private var windowPresentation: CALayer?
     private var masks: [CGRect] = []
-    private var swiftUIContent: [CGRect] = []
-    private var unmaskRegions: [CGRect] = []
     private var path: [SelectorSegment] = []
+    /// Greater than zero inside an unmasked SwiftUI root, whose SwiftUI views are its content.
+    private var swiftUIRootDepth = 0
     private var visited = 0
     private var deadline: UInt64 = .max
     private var isAborted = false
@@ -63,16 +78,12 @@
       windowPresentation = window.layer.presentation()
       self.deadline = deadline
       masks.removeAll(keepingCapacity: true)
-      swiftUIContent.removeAll(keepingCapacity: true)
-      unmaskRegions.removeAll(keepingCapacity: true)
       path.removeAll(keepingCapacity: true)
+      swiftUIRootDepth = 0
       visited = 0
       isAborted = false
       isAnimating = false
       visitChildren(of: window, clip: window.bounds, inheritsUnmask: false, rules: rules)
-      for rect in swiftUIContent where !unmaskRegions.contains(where: { $0.contains(rect) }) {
-        masks.append(rect)
-      }
       self.window = nil
       windowPresentation = nil
       return Result(
@@ -122,35 +133,83 @@
       }
       inputs.inheritsUnmask = inheritsUnmask
       classify(view, traits.kind, into: &inputs)
+      let opensSwiftUIRoot = traits.isSwiftUI && swiftUIRootDepth == 0
+      if opensSwiftUIRoot {
+        inputs.isOpaque = true
+        inputs.isSensitiveByDefault = true
+        if inputs.local == .none, inputs.remote == .none, hasRootUnmaskMarker(view, in: window) {
+          inputs.local = .unmask
+        }
+      }
 
       let resolution = MaskPolicy.resolve(inputs)
       if resolution == .mask {
-        let rect = windowRect(of: view, in: window).intersection(clip)
+        let rect = windowRect(of: view.layer, in: window).intersection(clip)
         if !rect.isNull, !rect.isEmpty { masks.append(rect) }
         return
-      }
-      if inputs.local == .unmask || inputs.remote == .unmask {
-        unmaskRegions.append(view.convert(view.bounds, to: window))
       }
       let isUnmasked = resolution == .unmaskSubtree
       var childClip = clip
       if view.clipsToBounds {
-        childClip = clip.intersection(windowRect(of: view, in: window))
+        childClip = clip.intersection(windowRect(of: view.layer, in: window))
         if childClip.isNull || childClip.isEmpty { return }
       }
-      if traits.isSwiftUI, !isUnmasked {
-        collectContentLayers(of: view.layer, in: window, clip: childClip)
+      if let sublayers = view.layer.sublayers, sublayers.count > view.subviews.count {
+        let isUnmaskedItself = inputs.local == .unmask || inputs.remote == .unmask
+        scanLayers(sublayers, depth: 0, revealsOpaque: isUnmaskedItself, clip: childClip)
       }
+      if opensSwiftUIRoot { swiftUIRootDepth += 1 }
       visitChildren(of: view, clip: childClip, inheritsUnmask: isUnmasked, rules: rules)
+      if opensSwiftUIRoot { swiftUIRootDepth -= 1 }
     }
 
-    /// The view's rectangle as the frame shows it: from the presentation layers when the render
-    /// server has them, otherwise from the model.
-    private func windowRect(of view: UIView, in window: UIWindow) -> CGRect {
-      if let windowPresentation, let presentation = view.layer.presentation() {
+    /// Layers without a view of their own, such as an `AVPlayerLayer` added to a plain view.
+    private func scanLayers(_ layers: [CALayer], depth: Int, revealsOpaque: Bool, clip: CGRect) {
+      guard let window else { return }
+      for layer in layers where !(layer.delegate is UIView) {
+        guard !layer.isHidden, layer.opacity > 0.01 else { continue }
+        if Self.videoLayerClasses.contains(where: { layer.isKind(of: $0) }) {
+          if revealsOpaque { continue }
+          if layer.animationKeys() != nil {
+            isAnimating = true
+            return
+          }
+          let rect = windowRect(of: layer, in: window).intersection(clip)
+          if !rect.isNull, !rect.isEmpty { masks.append(rect) }
+        } else if depth < Self.maxLayerDepth, let sublayers = layer.sublayers {
+          scanLayers(sublayers, depth: depth + 1, revealsOpaque: revealsOpaque, clip: clip)
+        }
+      }
+    }
+
+    /// Whether `root` holds a `.pathReplayUnmask()` marker that covers its safe area, which is
+    /// how the modifier on a SwiftUI root view shows up in UIKit.
+    private func hasRootUnmaskMarker(_ root: UIView, in window: UIWindow) -> Bool {
+      let target = root.convert(root.bounds.inset(by: root.safeAreaInsets), to: window)
+        .insetBy(dx: 1, dy: 1)
+      guard !target.isNull, !target.isEmpty else { return false }
+      var queue: [UIView] = root.subviews
+      var next = 0
+      while next < queue.count, next < Self.rootMarkerSearchLimit {
+        let view = queue[next]
+        next += 1
+        if view is ReplayUnmaskMarkerView, !view.isHidden,
+          view.convert(view.bounds, to: window).contains(target)
+        {
+          return true
+        }
+        queue.append(contentsOf: view.subviews)
+      }
+      return false
+    }
+
+    /// The layer's rectangle as the frame shows it: from the presentation layers when the
+    /// render server has them, otherwise from the model.
+    private func windowRect(of layer: CALayer, in window: UIWindow) -> CGRect {
+      if let windowPresentation, let presentation = layer.presentation() {
         return presentation.convert(presentation.bounds, to: windowPresentation)
       }
-      return view.convert(view.bounds, to: window)
+      return layer.convert(layer.bounds, to: window.layer)
     }
 
     private func classify(
@@ -177,25 +236,15 @@
       case .imageView:
         let image = unsafeDowncast(view, to: UIImageView.self).image
         inputs.isSensitiveByDefault = image.map { !$0.isSymbolImage } ?? false
-      case .webView, .swiftUIDrawing:
+      case .webView, .video:
+        inputs.isOpaque = true
+        inputs.isSensitiveByDefault = true
+      case .swiftUISecure:
+        inputs.isSecure = true
+      case .swiftUIDrawing:
         inputs.isSensitiveByDefault = true
       case .other:
         break
-      }
-    }
-
-    /// SwiftUI draws text and images into layers that have no view; any such layer with
-    /// contents is masked unless it lies inside an unmasked region.
-    private func collectContentLayers(of layer: CALayer, in window: UIWindow, clip: CGRect) {
-      guard let sublayers = layer.sublayers else { return }
-      for sublayer in sublayers where !(sublayer.delegate is UIView) {
-        guard !sublayer.isHidden, sublayer.opacity > 0.01 else { continue }
-        if sublayer.contents != nil {
-          let rect = sublayer.convert(sublayer.bounds, to: window.layer).intersection(clip)
-          if !rect.isNull, !rect.isEmpty { swiftUIContent.append(rect) }
-        } else {
-          collectContentLayers(of: sublayer, in: window, clip: clip)
-        }
       }
     }
 
