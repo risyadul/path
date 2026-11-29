@@ -33,6 +33,17 @@
       return (recorder, name)
     }
 
+    /// Warms the recorder's class cache and the renderer, as a running app would be, so the
+    /// next capture is not a cold one.
+    static func warmUp(_ recorder: ReplayRecorder, _ window: UIWindow) {
+      _ = recorder.scanner.scan(window)
+      if let geometry = FrameCapturer.geometry(for: window.bounds),
+        let bitmap = recorder.capturer.draw(window, geometry: geometry)
+      {
+        recorder.capturer.recycle(bitmap)
+      }
+    }
+
     static func window(width: CGFloat = 393, height: CGFloat = 852) -> (UIWindow, UIView) {
       let window = UIWindow(frame: CGRect(x: 0, y: 0, width: width, height: height))
       let root = UIViewController()

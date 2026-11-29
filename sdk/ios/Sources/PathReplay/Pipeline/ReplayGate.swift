@@ -27,6 +27,8 @@ struct RecordingSettings: Equatable, Sendable {
   var maxFPS: Int
   var jpegQuality: Double
   var rules: MaskRuleSet
+  /// The `drawHierarchy` cost measured on an earlier launch of this build, if any.
+  var drawEstimateNanoseconds: UInt64?
 }
 
 enum ReplayOffReason: String, Equatable, Sendable {
@@ -41,6 +43,7 @@ enum ReplayOffReason: String, Equatable, Sendable {
   case networkNotAllowed = "network_not_allowed"
   case disabledForSession = "disabled_for_session"
   case disabledForProcess = "disabled_for_process"
+  case overBudget = "capture_over_budget"
 }
 
 enum ReplayDecision: Equatable, Sendable {
@@ -60,9 +63,13 @@ enum ReplayGate {
     var isDisabledForProcess = false
     /// The session whose replay self-protection turned off.
     var disabledSessionID: String?
+    /// Captures do not fit the main-thread budget on this device and build.
+    var isOverBudget = false
   }
 
-  static func decide(host: ReplayHostState?, switches: Switches) -> ReplayDecision {
+  static func decide(
+    host: ReplayHostState?, switches: Switches, drawEstimateNanoseconds: UInt64? = nil
+  ) -> ReplayDecision {
     if let reason = blockingReason(host: host, switches: switches) { return .off(reason) }
     guard let host else { return .off(.notConfigured) }
     let policy = host.config.replay
@@ -71,12 +78,13 @@ enum ReplayGate {
       return .off(.notSampled)
     }
     guard switches.disabledSessionID != sessionID else { return .off(.disabledForSession) }
+    guard !switches.isOverBudget else { return .off(.overBudget) }
     let isCellular = host.networkType == "cellular" || host.networkType == "other"
     let quality = isCellular ? policy.qualityCellular : policy.qualityWifi
     return .record(
       RecordingSettings(
         sessionID: sessionID, maxFPS: policy.maxFPS, jpegQuality: jpegQuality(quality),
-        rules: MaskRuleSet(config: host.config)))
+        rules: MaskRuleSet(config: host.config), drawEstimateNanoseconds: drawEstimateNanoseconds))
   }
 
   /// Uploading needs everything recording does except sampling and an active session, so

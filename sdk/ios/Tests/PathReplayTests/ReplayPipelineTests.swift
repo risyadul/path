@@ -238,6 +238,54 @@ struct ReplayPipelineTests {
     #expect(harness.decision.settings?.sessionID == "0190a000-0000-7000-8000-000000000002")
   }
 
+  // MARK: Capture budget
+
+  @Test func overBudgetVerdictStopsRecordingForThisBuildForSevenDays() throws {
+    let clock = TestClock()
+    let harness = PipelineHarness(now: clock.now)
+    harness.pipeline.reportDrawCost(nanoseconds: 2_000_000)
+    harness.pipeline.markOverBudget(drawEstimateNanoseconds: 6_000_000)
+    harness.drain()
+    #expect(harness.decision == .off(.overBudget))
+    #expect(harness.stats.disabledReason == "capture_over_budget")
+    // A new session in this process does not reset it.
+    harness.host.state.sessionID = "0190a000-0000-7000-8000-000000000002"
+    harness.refresh()
+    #expect(harness.decision == .off(.overBudget))
+
+    // The verdict is on disk: the next launch of the same build skips recording…
+    let relaunch = PipelineHarness(directory: harness.directory, now: clock.now)
+    #expect(relaunch.decision == .off(.overBudget))
+    // …a new build measures again…
+    let update = PipelineHarness(directory: harness.directory, now: clock.now, appBuild: "46")
+    #expect(update.decision.settings != nil)
+    #expect(update.decision.settings?.drawEstimateNanoseconds == nil)
+    // …and the same build tries again after seven days.
+    clock.advance(by: 7 * 24 * 60 * 60 + 1)
+    let later = PipelineHarness(directory: harness.directory, now: clock.now)
+    #expect(later.decision.settings != nil)
+    #expect(later.decision.settings?.drawEstimateNanoseconds == 6_000_000)
+  }
+
+  @Test func drawEstimateIsPersistedForTheNextLaunch() throws {
+    let harness = PipelineHarness()
+    harness.pipeline.reportDrawCost(nanoseconds: 1_800_000)
+    harness.submit(PipelineHarness.frame(seed: 1, at: Self.t0))
+    harness.closeChunk()
+    let relaunch = PipelineHarness(directory: harness.directory)
+    #expect(relaunch.decision.settings?.drawEstimateNanoseconds == 1_800_000)
+  }
+
+  @Test func optOutKeepsTheCaptureVerdict() throws {
+    let harness = PipelineHarness()
+    harness.pipeline.markOverBudget(drawEstimateNanoseconds: 6_000_000)
+    harness.pipeline.setReplayConsent(false)
+    harness.pipeline.setReplayConsent(true)
+    harness.drain()
+    let relaunch = PipelineHarness(directory: harness.directory)
+    #expect(relaunch.decision == .off(.overBudget))
+  }
+
   // MARK: Upload
 
   /// Queues `count` chunks, then allows uploads. `replies` are registered first, because the

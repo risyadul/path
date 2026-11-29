@@ -70,14 +70,10 @@
       #expect(harness.stats.framesReceived >= 1)
     }
 
-    /// A capture over 4 ms is thrown away, never encoded, and three of them stop replay for the
-    /// session (PLAN §3.2 rules 4 and 5: skip, not degrade; self-disable on jank).
-    @Test func overBudgetCapturesAreDroppedAndStopReplayForTheSession() {
-      let (window, _) = UIKitFixtures.window()
-      let harness = PipelineHarness()
-      harness.host.state.isUploadPaused = true
-      harness.refresh()
+    private static func slowRecorder(_ harness: PipelineHarness) -> (ReplayRecorder, DrawCounter) {
+      let counter = DrawCounter()
       let slow = FrameCapturer { window in
+        counter.draws += 1
         guard let context = UIGraphicsGetCurrentContext() else { return false }
         window.layer.render(in: context)
         usleep(5_000)
@@ -85,14 +81,56 @@
       }
       let recorder = ReplayRecorder(
         pipeline: harness.pipeline, budget: MainThreadBudget(maxRollingPercent: 100),
-        capturer: slow)
-      for _ in 0..<ReplayRecorder.maxStrikes { recorder.capture(window) }
-      harness.drain()
+        capturer: slow, notificationCenter: NotificationCenter())
+      return (recorder, counter)
+    }
 
-      #expect(recorder.counters.overBudget == ReplayRecorder.maxStrikes)
+    /// One capture over 4 ms is thrown away, never encoded, and stops replay for this app build
+    /// (PLAN §3.2 rules 4 and 5, capture review decisions: skip, not degrade; no third stall).
+    @Test func overBudgetCaptureIsDroppedAndStopsReplayForThisBuild() throws {
+      let (window, _) = UIKitFixtures.window()
+      let harness = Self.recordingHarness()
+      let (recorder, counter) = Self.slowRecorder(harness)
+      recorder.apply(harness.decision)
+
+      #expect(recorder.capture(window) == .finished)
+      harness.drain()
+      #expect(recorder.counters.overBudget == 1)
       #expect(harness.stats.framesReceived == 0)
       #expect(harness.stats.disabledReason == "capture_over_budget")
-      #expect(harness.decision == .off(.disabledForSession))
+      #expect(harness.decision == .off(.overBudget))
+
+      // Nothing is drawn again in this process, whatever the pipeline says.
+      recorder.capture(window)
+      #expect(counter.draws == 1)
+    }
+
+    @Test func persistedDrawEstimateOverBudgetSkipsWithoutDrawing() throws {
+      let (window, _) = UIKitFixtures.window()
+      let harness = Self.recordingHarness()
+      let (recorder, counter) = Self.slowRecorder(harness)
+      var settings = try #require(harness.decision.settings)
+      settings.drawEstimateNanoseconds = 5_000_000
+      recorder.apply(.record(settings))
+
+      #expect(recorder.capture(window) == .finished)
+      harness.drain()
+      #expect(counter.draws == 0)
+      #expect(recorder.counters.overBudget == 1)
+      #expect(harness.decision == .off(.overBudget))
+    }
+
+    @Test func drawCostIsReportedForTheNextLaunch() throws {
+      let (window, _) = UIKitFixtures.window()
+      let harness = Self.recordingHarness()
+      let (recorder, counter) = Self.countingRecorder(harness)
+      UIKitFixtures.warmUp(recorder, window)
+      recorder.capture(window)
+      harness.drain()
+      harness.closeChunk()
+      #expect(counter.draws == 2)  // the warm-up and the capture
+      let relaunch = PipelineHarness(directory: harness.directory)
+      #expect(relaunch.decision.settings?.drawEstimateNanoseconds != nil)
     }
 
     @Test func maskedTextNeverReachesTheEncodedFrame() throws {
@@ -113,12 +151,12 @@
       harness.host.state.isUploadPaused = true
       harness.refresh()
       let (recorder, _) = UIKitFixtures.recorder(harness)
-      // A cold first capture can exceed 4 ms and is then dropped by design; the second is warm.
-      recorder.capture(window)
+      // A cold capture can exceed 4 ms, which would stop replay by design.
+      UIKitFixtures.warmUp(recorder, window)
       recorder.capture(window)
       harness.drain()
       harness.closeChunk()
-      #expect(recorder.counters.overBudget < 2)
+      #expect(recorder.counters.overBudget == 0)
 
       let chunk = try #require(try harness.decodedChunks().first)
       let frame = try #require(chunk.records.first { $0.kind == 2 })
@@ -192,11 +230,11 @@
       #expect(harness.stats.framesReceived == 0)
 
       sheet.layer.removeAllAnimations()
+      UIKitFixtures.warmUp(recorder, window)
       #expect(recorder.capture(window) == .finished)
       harness.drain()
-      #expect(counter.draws == 1)
-      // A cold first capture may go over budget and is then dropped by design.
-      #expect(harness.stats.framesReceived + recorder.counters.overBudget == 1)
+      #expect(counter.draws == 2)  // the warm-up and the capture
+      #expect(harness.stats.framesReceived == 1)
     }
 
     @Test func keyboardAnimationSkipsCapture() {
@@ -204,6 +242,7 @@
       let harness = Self.recordingHarness()
       let center = NotificationCenter()
       let (recorder, counter) = Self.countingRecorder(harness, center: center)
+      UIKitFixtures.warmUp(recorder, window)
 
       center.post(name: UIResponder.keyboardWillShowNotification, object: nil)
       #expect(recorder.capture(window) == .animating)
@@ -216,7 +255,7 @@
       #expect(recorder.capture(window) == .animating)
       center.post(name: UIResponder.keyboardDidHideNotification, object: nil)
       #expect(recorder.capture(window) == .finished)
-      #expect(counter.draws == 2)
+      #expect(counter.draws == 3)  // the warm-up and two captures
     }
 
     @Test func keyboardWithoutADidNotificationStopsCountingAsAnimating() {

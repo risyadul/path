@@ -8,13 +8,19 @@
   /// hands everything else to the pipeline.
   ///
   /// Budget: at most 4 ms of main-thread time per capture, measured with the shared
-  /// `MainThreadBudget` (2% of the trailing second across all Path modules). The hierarchy pass
-  /// stops early when the draw would no longer fit. A capture over budget is thrown away, never
-  /// encoded; after three of them, replay stops for the session.
+  /// `MainThreadBudget` (2% of the trailing second across all Path modules). The draw is
+  /// skipped, never started, when the measured `drawHierarchy` cost (smoothed, and kept from
+  /// earlier launches of this build) would not fit; the hierarchy pass stops early when it would
+  /// leave too little time for the draw. One capture over budget is thrown away, never encoded,
+  /// and stops replay for this process and, on disk, for this app build for seven days, as does
+  /// a draw estimate that leaves no time for the hierarchy pass.
   @MainActor
   final class ReplayRecorder {
     static let maxCaptureNanoseconds: UInt64 = 4_000_000
-    static let maxStrikes = 3
+    /// Kept for the hierarchy pass; a draw estimate above the rest is over budget.
+    static let minScanNanoseconds: UInt64 = 1_000_000
+    /// Reserved for the draw before the first one is measured.
+    static let initialDrawReserve: UInt64 = 1_500_000
     /// Consecutive aborted hierarchy passes (too many views to finish in time) before replay
     /// stops for the session, since each one costs main-thread time without producing a frame.
     static let maxConsecutiveAborts = 5
@@ -25,6 +31,8 @@
       var skippedInFlight = 0
       var aborted = 0
       var overBudget = 0
+      /// The hierarchy pass left too little time for the draw, which was skipped.
+      var skippedDraws = 0
       var drawFailures = 0
       var securePlaceholders = 0
       /// Skipped because something on screen was moving (see `HierarchyScanner`).
@@ -44,10 +52,11 @@
     private(set) var recentCaptureNanoseconds: [UInt64] = []
     private var isAppActive = true
     private var isFrameInFlight = false
-    private var strikes = 0
     private var consecutiveAborts = 0
-    /// Smoothed cost of `drawHierarchy`, to stop the hierarchy pass early enough.
-    private var drawEstimate: UInt64 = 1_500_000
+    /// Smoothed cost of `drawHierarchy`; nil until measured or known from an earlier launch.
+    private var drawEstimate: UInt64?
+    /// Captures do not fit the budget on this device: nothing is drawn again in this process.
+    private var isOverBudget = false
     private var observers: [NSObjectProtocol] = []
     private var lifecycle: AppLifecycle?
     let nowNanoseconds: () -> UInt64
@@ -101,11 +110,11 @@
     func apply(_ decision: ReplayDecision) {
       let next = decision.settings
       if next?.sessionID != settings?.sessionID {
-        strikes = 0
         consecutiveAborts = 0
       }
       settings = next
-      guard let next, !PathKillSwitch.isTripped else { return stopRecording() }
+      guard let next, !PathKillSwitch.isTripped, !isOverBudget else { return stopRecording() }
+      if drawEstimate == nil { drawEstimate = next.drawEstimateNanoseconds }
       scanner.traits.setRules(next.rules)
       touches.isEnabled = true
       scheduler.start(maxFPS: next.maxFPS)
@@ -152,6 +161,7 @@
     /// Captures `window` now, within the per-capture budget.
     @discardableResult
     func capture(_ window: UIWindow) -> CaptureScheduler.Outcome {
+      guard !isOverBudget else { return .finished }
       if PathSecureScreen.isSecure(window) {
         // Nothing is drawn, so no pixels of the screen exist anywhere.
         counters.securePlaceholders += 1
@@ -178,6 +188,9 @@
       case .none:
         if report.isCallBudgetExceeded { overBudget(nil) }
         return .finished
+      case .overBudget:
+        overBudget(nil)
+        return .finished
       case .frame(let captured):
         if report.isCallBudgetExceeded {
           overBudget(captured)
@@ -194,42 +207,60 @@
       return .finished
     }
 
+    /// One over-budget capture is enough: replay stops for this process, and the pipeline keeps
+    /// the verdict for this app build.
     private func overBudget(_ frame: CapturedFrame?) {
       counters.overBudget += 1
       if let frame { capturer.recycle(frame.bitmap) }
-      strike("capture_over_budget")
+      isOverBudget = true
+      pipeline.markOverBudget(drawEstimateNanoseconds: drawEstimate)
+      settings = nil
+      stopRecording()
     }
 
     private enum Attempt {
       case frame(CapturedFrame)
       /// Something moved; the window was not drawn.
       case animating
-      /// Nothing to submit (aborted pass, failed draw).
+      /// Nothing to submit (aborted pass, skipped or failed draw).
       case none
+      /// The draw estimate alone leaves no room for a capture; nothing was drawn.
+      case overBudget
     }
 
     private func captureFrame(_ window: UIWindow) -> Attempt {
       let start = nowNanoseconds()
       guard let geometry = FrameCapturer.geometry(for: window.bounds) else { return .none }
-      let deadline = start + Self.maxCaptureNanoseconds - min(drawEstimate, 3_000_000)
+      let reserve = drawEstimate ?? Self.initialDrawReserve
+      if reserve > Self.maxCaptureNanoseconds - Self.minScanNanoseconds { return .overBudget }
+      let deadline = start + Self.maxCaptureNanoseconds - reserve
       let scan = scanner.scan(window, deadline: deadline)
       if scan.isAnimating { return .animating }
       if scan.isAborted {
         counters.aborted += 1
         consecutiveAborts += 1
         if consecutiveAborts >= Self.maxConsecutiveAborts {
-          strike("hierarchy_too_large", force: true)
+          pipeline.disableForSession(reason: "hierarchy_too_large")
+          settings = nil
+          stopRecording()
         }
         return .none
       }
       consecutiveAborts = 0
       let drawStart = nowNanoseconds()
+      // Checked before drawing, never after: a pass that ran long leaves no room for the draw.
+      if let drawEstimate, drawStart - start + drawEstimate > Self.maxCaptureNanoseconds {
+        counters.skippedDraws += 1
+        return .none
+      }
       guard let bitmap = capturer.draw(window, geometry: geometry) else {
         counters.drawFailures += 1
         return .none
       }
       let drawCost = nowNanoseconds() - drawStart
-      drawEstimate = (drawEstimate * 3 + drawCost) / 4
+      let estimate = drawEstimate.map { ($0 * 3 + drawCost) / 4 } ?? drawCost
+      drawEstimate = estimate
+      pipeline.reportDrawCost(nanoseconds: estimate)
       let scale = geometry.scale
       let masks = scan.masks.map {
         CGRect(
@@ -242,14 +273,6 @@
           bitmap: bitmap, masks: masks, timestampMs: ReplayPipeline.milliseconds(Date()),
           viewport: ReplayViewport(width: Float(bounds.width), height: Float(bounds.height)),
           pxPerPoint: Float(scale)))
-    }
-
-    private func strike(_ reason: String, force: Bool = false) {
-      strikes = force ? Self.maxStrikes : strikes + 1
-      guard strikes >= Self.maxStrikes else { return }
-      pipeline.disableForSession(reason: reason)
-      settings = nil
-      stopRecording()
     }
 
     private func recordTiming(_ nanoseconds: UInt64) {

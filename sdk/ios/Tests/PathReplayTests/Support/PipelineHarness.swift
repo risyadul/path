@@ -17,17 +17,29 @@ final class PipelineHarness: @unchecked Sendable {
 
   var requests: [StubURLProtocol.Request] { lock.withLock { requestsStorage } }
 
-  init(limits: ReplayLimits = ReplayLimits(), replayOptedIn: Bool = true) {
+  private let ownsDirectory: Bool
+
+  /// Pass the `directory` of another harness to reopen its queue, as a relaunch would; the
+  /// first harness keeps ownership and deletes it.
+  init(
+    limits: ReplayLimits = ReplayLimits(), replayOptedIn: Bool = true, directory: URL? = nil,
+    now: @escaping @Sendable () -> Date = { Date() }, appBuild: String? = nil
+  ) {
     hostName = "replay-\(UUID().uuidString.prefix(8).lowercased()).test"
-    directory = FileManager.default.temporaryDirectory
+    ownsDirectory = directory == nil
+    self.directory =
+      directory
+      ?? FileManager.default.temporaryDirectory
       .appendingPathComponent("path-replay-\(UUID().uuidString)", isDirectory: true)
-    host = FakeHost(FakeHost.recordingState(host: hostName))
+    var state = FakeHost.recordingState(host: hostName)
+    if let appBuild { state.context.appBuild = appBuild }
+    host = FakeHost(state)
     let directory = self.directory
     pipeline = ReplayPipeline(
       environment: ReplayEnvironment(
         host: host, storageDirectory: { directory },
-        makeURLSession: { StubURLProtocol.session() }, jitter: { $0.upperBound }, limits: limits,
-        refreshInterval: nil))
+        makeURLSession: { StubURLProtocol.session() }, now: now, jitter: { $0.upperBound },
+        limits: limits, refreshInterval: nil))
     token = StubURLProtocol.register(host: hostName) { [weak self] request in
       guard let self else { return .json(500, "") }
       return self.lock.withLock {
@@ -42,7 +54,7 @@ final class PipelineHarness: @unchecked Sendable {
 
   deinit {
     if let token { StubURLProtocol.unregister(host: hostName, token: token) }
-    try? FileManager.default.removeItem(at: directory)
+    if ownsDirectory { try? FileManager.default.removeItem(at: directory) }
   }
 
   func reply(_ replies: StubURLProtocol.Reply...) {
@@ -109,6 +121,18 @@ final class PipelineHarness: @unchecked Sendable {
     return CapturedFrame(
       bitmap: bitmap, masks: masks, timestampMs: timestampMs, viewport: viewport,
       pxPerPoint: Float(width) / viewport.width)
+  }
+}
+
+/// A settable wall clock for the pipeline.
+final class TestClock: @unchecked Sendable {
+  private let lock = NSLock()
+  private var date = Date(timeIntervalSince1970: 1_780_000_000)
+
+  var now: @Sendable () -> Date { { [self] in lock.withLock { date } } }
+
+  func advance(by interval: TimeInterval) {
+    lock.withLock { date += interval }
   }
 }
 

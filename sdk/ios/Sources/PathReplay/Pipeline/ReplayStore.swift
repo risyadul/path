@@ -12,6 +12,17 @@ struct ReplayLimits: Equatable, Sendable {
   /// The wire limit before compression.
   var maxChunkBytes = 1024 * 1024
   var maxChunkDuration: TimeInterval = 30
+  /// How long an over-budget capture verdict keeps replay off for one app build.
+  var overBudgetVerdictDuration: TimeInterval = 7 * 24 * 60 * 60
+}
+
+/// What capture measured on this device, kept across launches for one app build
+/// (`CFBundleVersion`): the smoothed `drawHierarchy` cost and the over-budget verdict.
+struct ReplayCaptureState: Codable, Equatable, Sendable {
+  var appBuild: String
+  var drawEstimateNanoseconds: UInt64?
+  /// Replay stays off for this build until then.
+  var overBudgetUntilMs: Int64?
 }
 
 /// One queued chunk file: `{started_at_ms}-{session_id}-{chunk_index}.pb.gz`, so sorting by name
@@ -39,6 +50,7 @@ final class ReplayStore {
   static let chunkSuffix = ".pb.gz"
   static let consentMarkerName = "replay-opted-in"
   static let chunkIndexName = "chunk-index.json"
+  static let captureStateName = "capture-state.json"
 
   private struct ChunkIndexState: Codable {
     var sessionID: String
@@ -84,6 +96,18 @@ final class ReplayStore {
     } else if FileManager.default.fileExists(atPath: path) {
       try FileManager.default.removeItem(atPath: path)
     }
+  }
+
+  // MARK: Capture state
+
+  /// Kept when chunks are deleted: it describes the device and build, not the user.
+  func readCaptureState() -> ReplayCaptureState? {
+    guard let data = try? Data(contentsOf: url(Self.captureStateName)) else { return nil }
+    return try? JSONDecoder().decode(ReplayCaptureState.self, from: data)
+  }
+
+  func writeCaptureState(_ state: ReplayCaptureState) throws {
+    try write(JSONEncoder().encode(state), to: Self.captureStateName)
   }
 
   // MARK: Chunks

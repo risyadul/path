@@ -33,6 +33,12 @@ final class ReplayPipeline: @unchecked Sendable {
   /// The last frame recorded was a secure-screen placeholder; repeats are not recorded.
   private var lastWasSecure = false
   private var appliedConfig: RemoteConfig?
+  private var captureState: ReplayCaptureState?
+  /// The draw estimate on disk when the store opened, handed to the recorder.
+  private var launchDrawEstimate: (appBuild: String, nanoseconds: UInt64)?
+  /// The latest draw estimate the recorder reported, written with the next chunk.
+  private var reportedDrawEstimate: UInt64?
+  private var isOverBudgetForProcess = false
   private var chunkTimer: DispatchSourceTimer?
   private var refreshTimer: DispatchSourceTimer?
   private var pendingFinalizations = 0
@@ -141,6 +147,39 @@ final class ReplayPipeline: @unchecked Sendable {
     }
   }
 
+  /// The recorder's smoothed `drawHierarchy` cost, kept for the next launch of this build.
+  func reportDrawCost(nanoseconds: UInt64) {
+    queue.async { [self] in reportedDrawEstimate = nanoseconds }
+  }
+
+  /// A capture did not fit the main-thread budget: replay stops for this process and, through
+  /// the capture state file, for this app build for `overBudgetVerdictDuration`.
+  func markOverBudget(drawEstimateNanoseconds: UInt64?) {
+    queue.async { [self] in
+      isOverBudgetForProcess = true
+      if let drawEstimateNanoseconds { reportedDrawEstimate = drawEstimateNanoseconds }
+      stats.disabledReason = ReplayOffReason.overBudget.rawValue
+      log.fault("Replay off: captures exceed the main-thread budget on this device")
+      if let store, let host {
+        let until =
+          Self.milliseconds(environment.now())
+          + Int64(environment.limits.overBudgetVerdictDuration * 1000)
+        let state = ReplayCaptureState(
+          appBuild: host.context.appBuild,
+          drawEstimateNanoseconds: reportedDrawEstimate,
+          overBudgetUntilMs: until)
+        do {
+          try store.writeCaptureState(state)
+          captureState = state
+        } catch {
+          storageFailed(error)
+        }
+      }
+      closeChunk()
+      updateDecision()
+    }
+  }
+
   /// Self-protection: no more recording for the current session.
   func disableForSession(reason: String) {
     queue.async { [self] in
@@ -215,8 +254,13 @@ final class ReplayPipeline: @unchecked Sendable {
   }
 
   private func updateDecision() {
+    switches.isOverBudget = isOverBudgetForProcess || isOverBudgetForBuild
+    let build = host?.context.appBuild
+    let estimate = launchDrawEstimate.flatMap { $0.appBuild == build ? $0.nanoseconds : nil }
     let next: ReplayDecision =
-      store == nil ? .off(.notConfigured) : ReplayGate.decide(host: host, switches: switches)
+      store == nil
+      ? .off(.notConfigured)
+      : ReplayGate.decide(host: host, switches: switches, drawEstimateNanoseconds: estimate)
     if next.settings?.sessionID != decision.settings?.sessionID {
       closeChunk()
       lastFrameHash = nil
@@ -232,6 +276,31 @@ final class ReplayPipeline: @unchecked Sendable {
     }
     let callback = callbacks.decision
     DispatchQueue.main.async { MainActor.assumeIsolated { callback(next) } }
+  }
+
+  private var isOverBudgetForBuild: Bool {
+    guard let captureState, let host, captureState.appBuild == host.context.appBuild,
+      let until = captureState.overBudgetUntilMs
+    else { return false }
+    return Self.milliseconds(environment.now()) < until
+  }
+
+  /// Writes the latest draw estimate, keeping a verdict for the same build.
+  private func persistDrawEstimate() {
+    guard let store, let host, let estimate = reportedDrawEstimate,
+      estimate != captureState?.drawEstimateNanoseconds
+    else { return }
+    var state = ReplayCaptureState(appBuild: host.context.appBuild)
+    if captureState?.appBuild == state.appBuild {
+      state.overBudgetUntilMs = captureState?.overBudgetUntilMs
+    }
+    state.drawEstimateNanoseconds = estimate
+    do {
+      try store.writeCaptureState(state)
+      captureState = state
+    } catch {
+      storageFailed(error)
+    }
   }
 
   // MARK: Frames and records
@@ -297,6 +366,7 @@ final class ReplayPipeline: @unchecked Sendable {
   private func closeChunk() {
     chunkTimer?.cancel()
     chunkTimer = nil
+    persistDrawEstimate()
     guard let open = chunk else { return }
     chunk = nil
     guard !open.records.isEmpty else { return }
@@ -395,6 +465,10 @@ final class ReplayPipeline: @unchecked Sendable {
         switches.isReplayOptedIn = opened.isReplayOptedIn
       }
       store = opened
+      captureState = opened.readCaptureState()
+      if let captureState, let estimate = captureState.drawEstimateNanoseconds {
+        launchDrawEstimate = (captureState.appBuild, estimate)
+      }
       stats.chunksDroppedByCaps += opened.enforceCaps(now: environment.now())
     } catch {
       // Before the first unlock the files are unreadable; the next refresh tries again.

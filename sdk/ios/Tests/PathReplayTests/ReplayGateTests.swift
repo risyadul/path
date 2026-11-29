@@ -68,6 +68,7 @@ struct ReplayGateTests {
     ("unconfigured", .notConfigured),
     ("jank", .disabledForSession),
     ("process", .disabledForProcess),
+    ("budget", .overBudget),
   ])
   func blocksRecording(change: String, reason: ReplayOffReason) {
     var host = Self.host
@@ -84,6 +85,7 @@ struct ReplayGateTests {
     case "session": host.sessionID = nil
     case "unconfigured": host.isConfigured = false
     case "jank": switches.disabledSessionID = host.sessionID
+    case "budget": switches.isOverBudget = true
     default: switches.isDisabledForProcess = true
     }
     #expect(ReplayGate.decide(host: host, switches: switches) == .off(reason))
@@ -102,6 +104,18 @@ struct ReplayGateTests {
     #expect(
       try #require(ReplayGate.decide(host: host, switches: Self.optedIn).settings).jpegQuality
         == 0.6)
+  }
+
+  @Test func overBudgetStopsRecordingButNotUploads() {
+    var switches = Self.optedIn
+    switches.isOverBudget = true
+    #expect(ReplayGate.canUpload(host: Self.host, switches: switches))
+  }
+
+  @Test func settingsCarryTheDrawEstimate() throws {
+    let decision = ReplayGate.decide(
+      host: Self.host, switches: Self.optedIn, drawEstimateNanoseconds: 2_500_000)
+    #expect(try #require(decision.settings).drawEstimateNanoseconds == 2_500_000)
   }
 
   @Test func uploadsDoNotNeedSamplingButNeedEverythingElse() {
