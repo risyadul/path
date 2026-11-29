@@ -208,7 +208,10 @@ describe("Live events screen", () => {
     expect(within(detail).getByText("Google Pixel 9")).toBeInTheDocument()
     expect(
       within(detail).getByRole("link", { name: "Watch session" }),
-    ).toHaveAttribute("href", `/replays/${tap.session_id}?project=p1`)
+    ).toHaveAttribute(
+      "href",
+      `/replays/${tap.session_id}?at=${String(Date.parse(tap.timestamp))}&project=p1`,
+    )
     const define = within(detail).getByRole("link", {
       name: "Define from this tap",
     })

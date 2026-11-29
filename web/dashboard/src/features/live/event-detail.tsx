@@ -179,6 +179,8 @@ export function EventDetail({ event }: { event: PathEvent }) {
           <Link
             to="/replays/$sessionId"
             params={{ sessionId: event.session_id }}
+            // The player opens at this event's moment.
+            search={{ at: Date.parse(event.timestamp) || undefined }}
             className="underline decoration-rule-strong underline-offset-[3px] hover:decoration-current"
           >
             Watch session

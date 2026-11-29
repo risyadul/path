@@ -22,7 +22,7 @@ import {
   type UseInfiniteQueryResult,
 } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
-import { ArrowLeftIcon } from "lucide-react"
+import { ArrowLeftIcon, PlayIcon } from "lucide-react"
 import { useMemo, type ReactNode } from "react"
 import { personName } from "./users-screen"
 
@@ -287,14 +287,25 @@ export function PersonScreen({
   const profile = person.data
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <header className="px-6 pt-6 pb-4">
-        {back}
-        <h1 className="mt-2 font-mono">{personName(profile)}</h1>
-        <p className="mt-1 text-text-muted">
-          {formatNumber(profile.event_count)} events · active{" "}
-          {formatDateTime(profile.first_seen)} to{" "}
-          {formatDateTime(profile.last_seen)}
-        </p>
+      <header className="flex flex-wrap items-end justify-between gap-4 px-6 pt-6 pb-4">
+        <div>
+          {back}
+          <h1 className="mt-2 font-mono">{personName(profile)}</h1>
+          <p className="mt-1 text-text-muted">
+            {formatNumber(profile.event_count)} events · active{" "}
+            {formatDateTime(profile.first_seen)} to{" "}
+            {formatDateTime(profile.last_seen)}
+          </p>
+        </div>
+        <Button asChild variant="outline" size="sm">
+          <Link
+            to="/replays"
+            search={{ person: profile.person_id, range: "3m" }}
+          >
+            <PlayIcon aria-hidden="true" />
+            Watch replays
+          </Link>
+        </Button>
       </header>
       <div className="flex min-h-0 flex-1 flex-col border-t border-rule-strong lg:grid lg:grid-cols-[20rem_minmax(0,1fr)]">
         <aside

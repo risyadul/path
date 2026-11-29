@@ -41,3 +41,8 @@ window.matchMedia = (query: string) =>
     removeEventListener: () => undefined,
     dispatchEvent: () => false,
   }) as unknown as MediaQueryList
+
+// jsdom has no canvas: the replay stage and heatmap draw nothing in tests and
+// expose their state as text instead.
+HTMLCanvasElement.prototype.getContext = (() =>
+  null) as typeof HTMLCanvasElement.prototype.getContext

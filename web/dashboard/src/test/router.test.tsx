@@ -26,14 +26,10 @@ const destinations = [
   ["Settings", "/settings"],
 ] as const
 
-const placeholders = destinations.filter(
-  ([label]) =>
-    !["Live", "Insights", "Funnels", "Retention", "Users", "Data"].includes(
-      label,
-    ),
-)
-
-const detailDestinations = [["Replay", "/replays/example", "Replays"]] as const
+// Detail pages: [title, path, parent nav item, heading the page shows].
+const detailDestinations = [
+  ["Replay", "/replays/example", "Replays", "No replay for this session"],
+] as const
 
 function signedIn(overrides = {}) {
   return installApi({
@@ -151,21 +147,6 @@ describe("dashboard routing", () => {
     })
   })
 
-  it.each(placeholders)(
-    "renders only the %s heading within main at %s",
-    async (label, path) => {
-      signedIn()
-      renderDashboard(`${path}?project=p1`)
-
-      const main = await screen.findByRole("main")
-      const heading = await within(main).findByRole("heading", {
-        name: label,
-        level: 1,
-      })
-      expect([...main.children]).toEqual([heading])
-    },
-  )
-
   it("links to all destinations, keeps the project and supports the keyboard", async () => {
     signedIn()
     const user = userEvent.setup()
@@ -215,16 +196,17 @@ describe("dashboard routing", () => {
 
   it.each(detailDestinations)(
     "keeps the parent current and uses the %s title at %s",
-    async (title, path, parent) => {
+    async (title, path, parent, pageHeading) => {
       signedIn()
       renderDashboard(`${path}?project=p1`)
 
       const main = await screen.findByRole("main")
-      const heading = await within(main).findByRole("heading", {
-        name: title,
-        level: 1,
-      })
-      expect([...main.children]).toEqual([heading])
+      expect(
+        await within(main).findByRole("heading", {
+          name: pageHeading,
+          level: 1,
+        }),
+      ).toBeInTheDocument()
       const nav = screen.getByRole("navigation", { name: "Dashboard" })
       expect(within(nav).getByRole("link", { name: parent })).toHaveAttribute(
         "aria-current",
