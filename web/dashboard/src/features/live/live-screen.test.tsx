@@ -6,6 +6,11 @@ import { act, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { POLL_INTERVAL_MS } from "./use-live-stream"
+import { decodeLivePage } from "@/lib/api/schemas"
+import {
+  serverLivePage,
+  serverNetworkEventWithoutStatus,
+} from "@/test/server-responses"
 
 const LIVE = "GET /projects/:project/events/live"
 
@@ -86,6 +91,45 @@ describe("Live events screen", () => {
     expect(rows[0]).toHaveTextContent("Network error")
     expect(rows[1]).toHaveTextContent("Tap")
     expect(screen.getByText("4 events")).toBeInTheDocument()
+  })
+
+  it("shows events whose context values are null as dashes", async () => {
+    const { events } = decodeLivePage({
+      ...serverLivePage,
+      events: [serverNetworkEventWithoutStatus, ...serverLivePage.events],
+    })
+    serve([{ events, next_cursor: "c1" }])
+    const user = userEvent.setup()
+    renderDashboard("/live?project=p1")
+
+    const list = await screen.findByRole("list", {
+      name: "Events, newest first",
+    })
+    const rows = within(list).getAllByRole("button")
+    expect(rows).toHaveLength(3)
+    const [empty] = rows.filter((row) => row.textContent.includes("$network"))
+    const full = rows.find((row) => row.textContent.includes("$autocapture"))
+    expect(empty).not.toHaveTextContent("null")
+    expect(empty).toHaveTextContent("—")
+    expect(full).toHaveTextContent("5.2.0 · Android 15")
+
+    await user.click(empty as HTMLElement)
+    const [detail] = await screen.findAllByRole("region", {
+      name: "$network details",
+    })
+    const deviceSection = within(detail as HTMLElement)
+      .getByRole("heading", { name: "Device & app" })
+      .closest("section")
+    expect(deviceSection).not.toHaveTextContent("null")
+    expect(
+      within(detail as HTMLElement).getByText("app").nextElementSibling,
+    ).toHaveTextContent("—")
+    expect(
+      within(detail as HTMLElement).getByText("status").nextElementSibling,
+    ).toHaveTextContent("—")
+    expect(
+      within(detail as HTMLElement).getByText("duration").nextElementSibling,
+    ).toHaveTextContent("—")
   })
 
   it("filters by type and name and keeps the filters in the URL", async () => {

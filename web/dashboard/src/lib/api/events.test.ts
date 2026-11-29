@@ -2,6 +2,10 @@ import { installApi, makeEvent, urlOf } from "@/test/api"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { fetchEvent, fetchLiveEvents } from "./events"
 import { decodeLivePage, livePageSchema, meSchema } from "./schemas"
+import {
+  serverLivePage,
+  serverNetworkEventWithoutStatus,
+} from "@/test/server-responses"
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -43,6 +47,21 @@ describe("live events API", () => {
 })
 
 describe("response schemas", () => {
+  it("keeps events exactly as the server sends them, null context values included", () => {
+    const page = decodeLivePage({
+      ...serverLivePage,
+      events: [...serverLivePage.events, serverNetworkEventWithoutStatus],
+    })
+    expect(page.events.map(({ event_id }) => event_id)).toEqual([
+      "019bc460-d00b-7000-8000-000000000000",
+      "019bc460-d00a-7000-8000-000000000000",
+      "019bc460-d00c-7000-8000-000000000000",
+    ])
+    expect(page.events[0]?.context.network.carrier).toBeNull()
+    expect(page.events[0]?.screen.seq).toBeNull()
+    expect(page.events[2]?.network?.status).toBeNull()
+  })
+
   it("tolerates fields the dashboard does not know yet", () => {
     const event = makeEvent()
     const page = livePageSchema.parse({

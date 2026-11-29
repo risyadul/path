@@ -27,3 +27,18 @@ export const formatCount = (value: number) => value.toLocaleString("en-US")
 
 /** Last eight characters: UUIDv7 IDs share their leading timestamp. */
 export const shortId = (id: string) => id.slice(-8)
+
+/** Shown for a value the SDK did not report (null from the API). */
+export const MISSING = "—"
+
+/** Joins the reported parts; MISSING when there are none. */
+export function joinReported(
+  parts: readonly (string | number | null | undefined)[],
+  separator = " ",
+): string {
+  const reported = parts.filter(
+    (part): part is string | number =>
+      part !== null && part !== undefined && part !== "",
+  )
+  return reported.length > 0 ? reported.map(String).join(separator) : MISSING
+}

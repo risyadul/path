@@ -2,7 +2,7 @@ import { nameFromEvent, ruleFromEvent } from "@/features/data/rule"
 import type { PathEvent } from "@/lib/api/schemas"
 import { Link } from "@tanstack/react-router"
 import { CopyButton } from "./copy-button"
-import { formatDuration, shortId } from "./format"
+import { formatDuration, joinReported, MISSING, shortId } from "./format"
 
 type Entries = readonly (readonly [string, unknown])[]
 
@@ -95,8 +95,13 @@ function SubjectSection({ event }: { event: PathEvent }) {
         title="Failed request"
         entries={[
           ["request", `${network.method} ${network.path}`],
-          ["status", network.status],
-          ["duration", formatDuration(network.duration_ms)],
+          ["status", network.status ?? MISSING],
+          [
+            "duration",
+            network.duration_ms == null
+              ? MISSING
+              : formatDuration(network.duration_ms),
+          ],
         ]}
       />
     )
@@ -107,7 +112,12 @@ function SubjectSection({ event }: { event: PathEvent }) {
       entries={[
         ["name", event.screen.name],
         ["came from", event.screen.previous],
-        ["screen in session", `#${String(event.screen.seq + 1)}`],
+        [
+          "screen in session",
+          event.screen.seq == null
+            ? MISSING
+            : `#${String(event.screen.seq + 1)}`,
+        ],
       ]}
     />
   )
@@ -183,20 +193,27 @@ export function EventDetail({ event }: { event: PathEvent }) {
         <Section
           title="Device & app"
           entries={[
-            ["app", `${context.app.version} (${context.app.build})`],
-            ["os", `${context.os.name} ${context.os.version}`],
+            [
+              "app",
+              joinReported([
+                context.app.version,
+                context.app.build == null ? null : `(${context.app.build})`,
+              ]),
+            ],
+            ["os", joinReported([context.os.name, context.os.version])],
             [
               "device",
-              `${context.device.manufacturer} ${context.device.model}`,
+              joinReported([context.device.manufacturer, context.device.model]),
             ],
             [
               "network",
-              [context.network.type, context.network.carrier]
-                .filter(Boolean)
-                .join(" · "),
+              joinReported(
+                [context.network.type, context.network.carrier],
+                " · ",
+              ),
             ],
-            ["locale", context.locale],
-            ["sdk", `${context.sdk.name} ${context.sdk.version}`],
+            ["locale", context.locale ?? MISSING],
+            ["sdk", joinReported([context.sdk.name, context.sdk.version])],
           ]}
         />
         <SubjectSection event={event} />

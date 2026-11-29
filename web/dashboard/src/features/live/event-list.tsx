@@ -13,7 +13,19 @@ import {
 } from "react"
 import { EventDetail } from "./event-detail"
 import { EventTypeTag } from "./event-type"
-import { formatClock, formatCount, shortId } from "./format"
+import {
+  formatClock,
+  formatCount,
+  joinReported,
+  MISSING,
+  shortId,
+} from "./format"
+
+/** "5.2.0 · Android 15", leaving out what the SDK did not report. */
+function appSummary({ context }: PathEvent): string {
+  const os = joinReported([context.os.name, context.os.version])
+  return joinReported([context.app.version, os === MISSING ? null : os], " · ")
+}
 
 /** Collapsed row height in px; rows draw their rule inside this height. */
 export const ROW_HEIGHT = 32
@@ -112,7 +124,7 @@ const EventRow = memo(function EventRow({
         </span>
         <span className="font-mono font-medium">{event.event}</span>
         <span className={cn(wideOnly, "text-text-muted")}>
-          {event.screen.name}
+          {event.screen.name ?? MISSING}
         </span>
         {showUser ? (
           <span className={wideOnly}>
@@ -124,8 +136,7 @@ const EventRow = memo(function EventRow({
           </span>
         ) : null}
         <span className={cn(wideOnly, "text-text-muted")}>
-          {event.context.app.version} · {event.context.os.name}{" "}
-          {event.context.os.version}
+          {appSummary(event)}
         </span>
         <span className="text-right font-mono text-xs text-text-muted">
           <span className="sr-only">Properties: </span>

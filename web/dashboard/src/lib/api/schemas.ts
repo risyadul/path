@@ -18,41 +18,50 @@ export const EVENT_TYPES = [
 export const eventTypeSchema = z.enum(EVENT_TYPES)
 export type EventType = z.infer<typeof eventTypeSchema>
 
-const nullableString = z.nullable(z.string())
+/*
+ * Nullability follows spec/openapi/api.v1.yaml: the server sends null, never
+ * "", for a value the SDK did not report (NullableString / NullableNumber).
+ * Leaves are also optional so an older server that omits one still parses.
+ */
+const nullableString = z.optional(z.nullable(z.string()))
+const nullableNumber = z.optional(z.nullable(z.number()))
 
 const screenSchema = z.looseObject({
-  name: z.string(),
-  seq: z.number(),
-  previous: z.optional(nullableString),
+  name: nullableString,
+  seq: nullableNumber,
+  previous: nullableString,
 })
 
 const contextSchema = z.looseObject({
-  app: z.looseObject({ version: z.string(), build: z.string() }),
-  os: z.looseObject({ name: z.string(), version: z.string() }),
-  device: z.looseObject({ model: z.string(), manufacturer: z.string() }),
-  network: z.looseObject({ type: z.string(), carrier: z.string() }),
-  locale: z.string(),
-  sdk: z.looseObject({ name: z.string(), version: z.string() }),
+  app: z.looseObject({ version: nullableString, build: nullableString }),
+  os: z.looseObject({ name: nullableString, version: nullableString }),
+  device: z.looseObject({
+    model: nullableString,
+    manufacturer: nullableString,
+  }),
+  network: z.looseObject({ type: nullableString, carrier: nullableString }),
+  locale: nullableString,
+  sdk: z.looseObject({ name: nullableString, version: nullableString }),
 })
 
 const elementSchema = z.looseObject({
   selector: z.string(),
-  path_id: z.optional(nullableString),
-  interaction: z.optional(nullableString),
+  path_id: nullableString,
+  interaction: nullableString,
   target: z.looseObject({
-    class: z.optional(nullableString),
-    res_id: z.optional(nullableString),
-    text: z.optional(nullableString),
+    class: nullableString,
+    res_id: nullableString,
+    text: nullableString,
   }),
-  x_dp: z.optional(z.nullable(z.number())),
-  y_dp: z.optional(z.nullable(z.number())),
+  x_dp: nullableNumber,
+  y_dp: nullableNumber,
 })
 
 const networkSchema = z.looseObject({
   method: z.string(),
   path: z.string(),
-  status: z.number(),
-  duration_ms: z.number(),
+  status: nullableNumber,
+  duration_ms: nullableNumber,
 })
 
 export const eventSchema = z.looseObject({
@@ -62,7 +71,7 @@ export const eventSchema = z.looseObject({
   timestamp: z.string(),
   received_at: z.string(),
   anonymous_id: z.string(),
-  user_id: z.optional(nullableString),
+  user_id: nullableString,
   person_id: z.string(),
   session_id: z.string(),
   screen: screenSchema,
