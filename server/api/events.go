@@ -16,15 +16,22 @@ type projectHandler func(http.ResponseWriter, *http.Request, user, string)
 // requireMember authenticates the request and checks project membership.
 // Unknown projects and projects the user cannot see both return 404.
 func (a *api) requireMember(next projectHandler) http.HandlerFunc {
-	return a.requireProjectRole(false, next)
+	return a.requireProjectRole(nil, "", next)
 }
 
 // requireWriter is requireMember for changes: viewers get 403 forbidden.
 func (a *api) requireWriter(next projectHandler) http.HandlerFunc {
-	return a.requireProjectRole(true, next)
+	return a.requireProjectRole(canWrite, "Viewers can read this project but not change it. Ask a project admin for edit access.", next)
 }
 
-func (a *api) requireProjectRole(write bool, next projectHandler) http.HandlerFunc {
+// requireAdmin admits owners and admins, for project settings.
+func (a *api) requireAdmin(next projectHandler) http.HandlerFunc {
+	return a.requireProjectRole(canAdminister, "Only project owners and admins can change project settings.", next)
+}
+
+// requireProjectRole checks membership (404 without it, so project IDs do
+// not leak) and then allowed (403 with forbidden).
+func (a *api) requireProjectRole(allowed func(role string) bool, forbidden string, next projectHandler) http.HandlerFunc {
 	return a.requireSession(func(w http.ResponseWriter, r *http.Request, current user) {
 		projectID, ok := canonicalUUID(r.PathValue("projectId"))
 		if !ok {
@@ -40,9 +47,8 @@ func (a *api) requireProjectRole(write bool, next projectHandler) http.HandlerFu
 			writeNotFound(w)
 			return
 		}
-		if write && !canWrite(role) {
-			writeError(w, http.StatusForbidden, "forbidden",
-				"Viewers can read this project but not change it. Ask a project admin for edit access.")
+		if allowed != nil && !allowed(role) {
+			writeError(w, http.StatusForbidden, "forbidden", forbidden)
 			return
 		}
 		next(w, r, current, projectID)

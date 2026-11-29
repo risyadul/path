@@ -14,10 +14,15 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/risyadul/path/server/internal/clickhouse"
 	"github.com/risyadul/path/server/internal/password"
+	"github.com/risyadul/path/server/internal/s3"
 )
 
-// Two concurrent argon2id checks at 19 MiB each fit the 256 MiB container.
-const passwordConcurrency = 2
+const (
+	// Two concurrent argon2id checks at 19 MiB each fit the 256 MiB container.
+	passwordConcurrency = 2
+	// Open connections to object storage for chunk reads and retention.
+	objectStoreConns = 16
+)
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil)).With("service", "api")
@@ -50,6 +55,10 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		return err
 	}
 	store := postgresStore{db: db}
+	objects := s3.New(cfg.s3, objectStoreConns)
+	defer objects.Close()
+	retention := &replayRetention{logger: logger, projects: store.ReplayRetentions, objects: objects, now: time.Now}
+	go retention.run(ctx)
 	if cfg.insecureCookies {
 		logger.Warn("session cookies are sent without the Secure attribute; use only for localhost development")
 	}
@@ -61,6 +70,10 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		analytics:     clickHouseAnalytics{client: client},
 		reports:       store,
 		definedEvents: store,
+		settings:      store,
+		replays:       clickHouseReplays{client: client},
+		heatmaps:      clickHouseHeatmaps{client: client},
+		objects:       objects,
 		passwords:     passwords,
 		limiter:       newLoginLimiter(time.Now),
 		cookie:        cookieConfig{insecure: cfg.insecureCookies},

@@ -17,13 +17,18 @@ type api struct {
 	analytics     analyticsStore
 	reports       reportStore
 	definedEvents definedEventStore
-	passwords     *passwordChecker
-	limiter       *loginLimiter
-	cookie        cookieConfig
-	trustedProxy  netip.Addr
-	now           func() time.Time
-	clickHouse    func(context.Context) error
-	postgres      func(context.Context) error
+	settings      settingsStore
+	replays       replayStore
+	heatmaps      heatmapStore
+	// objects reads replay chunks; nil when object storage is not configured.
+	objects      objectReader
+	passwords    *passwordChecker
+	limiter      *loginLimiter
+	cookie       cookieConfig
+	trustedProxy netip.Addr
+	now          func() time.Time
+	clickHouse   func(context.Context) error
+	postgres     func(context.Context) error
 }
 
 func newHandler(a *api) http.Handler {
@@ -57,6 +62,13 @@ func newHandler(a *api) http.Handler {
 	mux.HandleFunc("POST "+project+"/defined-events/preview", a.requireMember(a.previewDefinedEvent))
 	mux.HandleFunc("PUT "+project+"/defined-events/{definedEventId}", a.requireWriter(a.updateDefinedEvent))
 	mux.HandleFunc("DELETE "+project+"/defined-events/{definedEventId}", a.requireWriter(a.deleteDefinedEvent))
+	mux.HandleFunc("GET "+project+"/settings", a.requireMember(a.getSettings))
+	mux.HandleFunc("PUT "+project+"/settings", a.requireAdmin(a.putSettings))
+	mux.HandleFunc("GET "+project+"/replays", a.requireMember(a.listReplays))
+	mux.HandleFunc("GET "+project+"/replays/{sessionId}", a.requireMember(a.replayManifest))
+	mux.HandleFunc("GET "+project+"/replays/{sessionId}/chunks/{chunkIndex}", a.requireMember(a.replayChunk))
+	mux.HandleFunc("GET "+project+"/heatmaps/screens", a.requireMember(a.heatmapScreens))
+	mux.HandleFunc("GET "+project+"/heatmaps", a.requireMember(a.heatmap))
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeNotFound(w)
 	})

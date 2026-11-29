@@ -329,12 +329,16 @@ func (f *fakeDefinedEvents) DeleteDefinedEvent(_ context.Context, projectID, id 
 }
 
 type testServer struct {
+	api       *api
 	handler   http.Handler
 	auth      *fakeAuthStore
 	events    *fakeEventStore
 	analytics *fakeAnalytics
 	reports   *fakeReports
 	defined   *fakeDefinedEvents
+	settings  *fakeSettings
+	replays   *fakeReplays
+	heatmaps  *fakeHeatmaps
 	clock     *fakeClock
 }
 
@@ -354,8 +358,11 @@ func newTestServer(t *testing.T) *testServer {
 	analytics := &fakeAnalytics{}
 	reports := &fakeReports{reports: map[string]savedReport{}}
 	defined := &fakeDefinedEvents{events: map[string]definedEvent{}}
+	settings := &fakeSettings{saved: map[string]projectSettings{}}
+	replays := &fakeReplays{}
+	heatmaps := &fakeHeatmaps{}
 	ok := func(context.Context) error { return nil }
-	handler := newHandler(&api{
+	server := &api{
 		logger:        slog.New(slog.NewTextHandler(io.Discard, nil)),
 		auth:          auth,
 		projects:      fakeProjectStore{},
@@ -363,14 +370,18 @@ func newTestServer(t *testing.T) *testServer {
 		analytics:     analytics,
 		reports:       reports,
 		definedEvents: defined,
+		settings:      settings,
+		replays:       replays,
+		heatmaps:      heatmaps,
 		passwords:     checker,
 		limiter:       newLoginLimiter(clock.now),
 		cookie:        cookieConfig{},
 		now:           clock.now,
 		clickHouse:    ok,
 		postgres:      ok,
-	})
-	return &testServer{handler: handler, auth: auth, events: events, analytics: analytics, reports: reports, defined: defined, clock: clock}
+	}
+	return &testServer{api: server, handler: newHandler(server), auth: auth, events: events, analytics: analytics,
+		reports: reports, defined: defined, settings: settings, replays: replays, heatmaps: heatmaps, clock: clock}
 }
 
 type request struct {

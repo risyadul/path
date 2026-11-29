@@ -28,6 +28,8 @@ func TestLoadConfig(t *testing.T) {
 		{"invalid insecure cookie flag", "PATH_INSECURE_COOKIES", "yes", "PATH_INSECURE_COOKIES"},
 		{"trusted proxy", "PATH_CADDY_IP", "172.31.242.13", ""},
 		{"invalid trusted proxy", "PATH_CADDY_IP", "caddy", "PATH_CADDY_IP"},
+		{"missing S3 endpoint", "PATH_S3_ENDPOINT", "", "PATH_S3_ENDPOINT"},
+		{"missing S3 secret", "PATH_S3_SECRET_KEY", "", "PATH_S3_SECRET_KEY"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -39,6 +41,10 @@ func TestLoadConfig(t *testing.T) {
 				"POSTGRES_DB":         "path",
 				"POSTGRES_USER":       "pg_test",
 				"POSTGRES_PASSWORD":   password,
+				"PATH_S3_ENDPOINT":    "http://seaweedfs:8333",
+				"PATH_S3_BUCKET":      "path-replay",
+				"PATH_S3_ACCESS_KEY":  "fake-access",
+				"PATH_S3_SECRET_KEY":  "fake-s3-secret",
 			}
 			env[test.key] = test.value
 			cfg, err := loadConfig(func(key string) string { return env[key] })

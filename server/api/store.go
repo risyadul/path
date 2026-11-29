@@ -35,6 +35,11 @@ func canWrite(role string) bool {
 	return role == roleOwner || role == roleAdmin || role == roleEditor
 }
 
+// canAdminister reports whether role may change project settings.
+func canAdminister(role string) bool {
+	return role == roleOwner || role == roleAdmin
+}
+
 type session struct {
 	user       user
 	expiresAt  time.Time

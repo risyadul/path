@@ -9,6 +9,7 @@ import (
 
 	"github.com/risyadul/path/server/internal/clickhouse"
 	"github.com/risyadul/path/server/internal/postgres"
+	"github.com/risyadul/path/server/internal/s3"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -21,6 +22,7 @@ type config struct {
 	postgres           *pgx.ConnConfig
 	insecureCookies    bool
 	trustedProxy       netip.Addr
+	s3                 s3.Config
 }
 
 func loadConfig(getenv func(string) string) (config, error) {
@@ -56,7 +58,13 @@ func loadConfig(getenv func(string) string) (config, error) {
 		}
 	}
 
+	objectStore, err := s3.LoadConfig(getenv)
+	if err != nil {
+		return config{}, err
+	}
+
 	return config{
+		s3:                 objectStore,
 		address:            ":" + port,
 		clickHouseURL:      clickHouseURL,
 		clickHouseUser:     user,
