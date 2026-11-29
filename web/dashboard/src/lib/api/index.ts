@@ -183,3 +183,53 @@ export async function apiRequest<T>(
     })
   }
 }
+
+/**
+ * GETs binary data (replay chunks). The browser removes the gzip
+ * Content-Encoding before the bytes reach us.
+ */
+export async function apiBytes(
+  path: `/${string}`,
+  {
+    signal: callerSignal,
+    timeoutMs = 60_000,
+  }: { signal?: AbortSignal; timeoutMs?: number } = {},
+): Promise<Uint8Array> {
+  let url: URL
+  let timeoutSignal: AbortSignal
+  let signal: AbortSignal
+  try {
+    url = requestUrl(path)
+    timeoutSignal = AbortSignal.timeout(timeoutMs)
+    signal = callerSignal
+      ? AbortSignal.any([callerSignal, timeoutSignal])
+      : timeoutSignal
+  } catch (cause) {
+    throw new ApiError("Invalid API request configuration", {
+      kind: "configuration",
+      cause,
+    })
+  }
+
+  let response: Response
+  let body: ArrayBuffer
+  try {
+    response = await fetch(url, {
+      headers: { Accept: "application/x-protobuf" },
+      signal,
+      credentials: "include",
+    })
+    body = await response.arrayBuffer()
+  } catch (cause) {
+    throw transportError(cause, signal, timeoutSignal)
+  }
+  if (!response.ok) {
+    if (response.status === 401) unauthorizedHandler?.()
+    throw new ApiError(`API request returned HTTP ${String(response.status)}`, {
+      kind: "http",
+      status: response.status,
+      body: httpErrorBody(new TextDecoder().decode(body)),
+    })
+  }
+  return new Uint8Array(body)
+}
