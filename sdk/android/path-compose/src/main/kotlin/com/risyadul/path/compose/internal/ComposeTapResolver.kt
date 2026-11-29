@@ -16,9 +16,11 @@ import com.risyadul.path.internal.capture.Interaction
 
 /**
  * Resolves taps inside a Compose root with public semantics APIs only. It walks one branch of the
- * merged semantics tree under the point (O(depth × siblings), no subtree walks), so a `Button`'s
- * merged label text is available on the clickable node itself. The target is the deepest node
- * with a click action (or long-click action for long presses), else the deepest node (dead tap).
+ * unmerged semantics tree under the point (O(depth × siblings), no subtree walks). The target is
+ * the deepest node with a click action (or long-click action for long presses), else the deepest
+ * node (dead tap). Every node reports only its own text, content description and role, never its
+ * children's, matching the View rule "no child text": a button is named by its role and its own
+ * label, not by the digits drawn inside it.
  */
 internal class ComposeTapResolver : TapTargetResolver {
     override fun resolve(
@@ -31,7 +33,7 @@ internal class ComposeTapResolver : TapTargetResolver {
         val point = Offset(x, y)
         val chain = ArrayList<SemanticsNode>(INITIAL_DEPTH)
         val indices = ArrayList<Int>(INITIAL_DEPTH)
-        var node: SemanticsNode? = root.semanticsOwner.rootSemanticsNode
+        var node: SemanticsNode? = root.semanticsOwner.unmergedRootSemanticsNode
         var index = 0
         while (node != null && chain.size < MAX_DEPTH) {
             chain.add(node)

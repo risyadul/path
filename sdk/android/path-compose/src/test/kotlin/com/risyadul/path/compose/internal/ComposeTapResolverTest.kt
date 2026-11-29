@@ -14,6 +14,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -57,6 +58,7 @@ class ComposeTapResolverTest {
                     ) { BasicText("4111") }
                     BasicTextField("secret", {}, Modifier.size(100.dp))
                     Box(Modifier.size(100.dp)) { BasicText("Static") }
+                    Box(Modifier.size(100.dp).clickable(role = Role.Button) {}) { BasicText("PIN 4821") }
                 }
             }
         }
@@ -73,11 +75,11 @@ class ComposeTapResolverTest {
     ): ResolvedTarget = checkNotNull(ComposeTapResolver().resolve(root, offset, row * 100f + offset, Interaction.TAP))
 
     @Test
-    fun theClickableNodeIsTheTargetWithItsMergedLabelAndTestTag() {
+    fun theClickableNodeIsTheTargetWithItsOwnLabelAndTestTag() {
         val target = resolve(0)
 
         assertTrue(target.isClickable)
-        assertEquals("Pay now", target.nodes[0].text)
+        assertNull("the children's merged text is never read", target.nodes[0].text)
         assertEquals("Pay", target.nodes[0].label)
         assertEquals("pay", target.nodes[0].resName)
         assertEquals("pay", target.pathId)
@@ -112,6 +114,15 @@ class ComposeTapResolverTest {
         assertEquals("Static", onText.nodes[0].text)
         assertFalse(beside.isClickable)
         assertEquals("Compose:Root", beside.nodes[0].name)
+    }
+
+    @Test
+    fun aClickableNodeIsNamedByItsRoleNotByItsChildrensText() {
+        val target = resolve(4)
+
+        assertTrue(target.isClickable)
+        assertEquals("Compose:Button", target.nodes[0].name)
+        assertTrue(target.nodes.none { it.text == "PIN 4821" || it.label == "PIN 4821" })
     }
 
     @Test
