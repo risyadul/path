@@ -48,6 +48,13 @@ public final class PathURLSessionMetrics: NSObject, URLSessionTaskDelegate, @unc
     super.responds(to: selector) || (wrapped?.responds(to: selector) ?? false)
   }
 
+  /// `URLSession` asks whether its delegate adopts the data, stream and WebSocket delegate
+  /// protocols before it delivers some of their callbacks, so the wrapped delegate's protocols
+  /// count as this object's.
+  public override func conforms(to aProtocol: Protocol) -> Bool {
+    super.conforms(to: aProtocol) || (wrapped?.conforms(to: aProtocol) ?? false)
+  }
+
   public override func forwardingTarget(for selector: Selector!) -> Any? {
     if let wrapped, wrapped.responds(to: selector) { return wrapped }
     return super.forwardingTarget(for: selector)
