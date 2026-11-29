@@ -46,6 +46,32 @@ func TestClientRoundTrip(t *testing.T) {
 	}
 }
 
+func TestClientPutIfAbsentAndHead(t *testing.T) {
+	server := s3test.New(t)
+	client := s3.New(server.Config(), 4)
+	ctx := t.Context()
+	key := "replay/p/2026/11/29/s/00000002.pb.gz"
+
+	if _, err := client.Head(ctx, key); !errors.Is(err, s3.ErrNotFound) {
+		t.Fatalf("head of a missing object: %v", err)
+	}
+	if err := client.PutIfAbsent(ctx, key, []byte("first"), "application/x-protobuf", "gzip", map[string]string{"sha256": "aaa"}); err != nil {
+		t.Fatal(err)
+	}
+	err := client.PutIfAbsent(ctx, key, []byte("second"), "application/x-protobuf", "gzip", map[string]string{"sha256": "bbb"})
+	if !errors.Is(err, s3.ErrPreconditionFailed) {
+		t.Fatalf("second conditional put: %v", err)
+	}
+	object, _ := server.Object(key)
+	if string(object.Body) != "first" {
+		t.Fatalf("conditional put replaced the object with %q", object.Body)
+	}
+	metadata, err := client.Head(ctx, key)
+	if err != nil || metadata["sha256"] != "aaa" {
+		t.Fatalf("head metadata %v, error %v", metadata, err)
+	}
+}
+
 func TestClientListAndDeleteObjects(t *testing.T) {
 	server := s3test.New(t)
 	client := s3.New(server.Config(), 4)

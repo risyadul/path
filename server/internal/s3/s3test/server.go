@@ -30,6 +30,8 @@ type Object struct {
 	Body            []byte
 	ContentType     string
 	ContentEncoding string
+	// Metadata holds x-amz-meta-* headers by lower-case name without the prefix.
+	Metadata map[string]string
 }
 
 // Server is a fake S3 endpoint with one bucket, using path-style addressing.
@@ -128,9 +130,26 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		s.deleteObjects(w, body)
 	case key != "" && r.Method == http.MethodPut:
 		s.mu.Lock()
-		s.objects[key] = Object{Body: body, ContentType: r.Header.Get("Content-Type"), ContentEncoding: r.Header.Get("Content-Encoding")}
+		_, exists := s.objects[key]
+		if exists && r.Header.Get("If-None-Match") == "*" {
+			s.mu.Unlock()
+			writeError(w, http.StatusPreconditionFailed, "PreconditionFailed")
+			return
+		}
+		s.objects[key] = Object{Body: body, ContentType: r.Header.Get("Content-Type"),
+			ContentEncoding: r.Header.Get("Content-Encoding"), Metadata: metadata(r.Header)}
 		s.puts++
 		s.mu.Unlock()
+	case key != "" && r.Method == http.MethodHead:
+		object, ok := s.Object(key)
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		for name, value := range object.Metadata {
+			w.Header().Set("X-Amz-Meta-"+name, value)
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(object.Body)))
 	case key != "" && r.Method == http.MethodGet:
 		object, ok := s.Object(key)
 		if !ok {
@@ -151,6 +170,16 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeError(w, http.StatusNotImplemented, "NotImplemented")
 	}
+}
+
+func metadata(header http.Header) map[string]string {
+	values := map[string]string{}
+	for name, value := range header {
+		if lower := strings.ToLower(name); strings.HasPrefix(lower, "x-amz-meta-") && len(value) > 0 {
+			values[strings.TrimPrefix(lower, "x-amz-meta-")] = value[0]
+		}
+	}
+	return values
 }
 
 func validSignature(r *http.Request, body []byte) bool {

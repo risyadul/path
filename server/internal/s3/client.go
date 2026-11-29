@@ -21,6 +21,11 @@ import (
 // ErrNotFound reports a missing object or bucket.
 var ErrNotFound = errors.New("s3: not found")
 
+// ErrPreconditionFailed reports a conditional write whose key already holds an object.
+var ErrPreconditionFailed = errors.New("s3: precondition failed")
+
+const metadataPrefix = "X-Amz-Meta-"
+
 const (
 	maxErrorBody = 16 << 10
 	maxListBody  = 8 << 20
@@ -168,6 +173,57 @@ func (c *Client) Put(ctx context.Context, key string, body []byte, contentType, 
 		return responseError("PUT", response)
 	}
 	return nil
+}
+
+// PutIfAbsent stores body under key only when the key holds no object
+// (If-None-Match: *), and returns ErrPreconditionFailed when it does.
+// Metadata is stored as x-amz-meta-* headers; names must be lower case.
+// A store without conditional writes ignores the header and replaces the
+// object, so callers that need first-write-wins also compare metadata.
+func (c *Client) PutIfAbsent(ctx context.Context, key string, body []byte, contentType, contentEncoding string, metadata map[string]string) error {
+	header := http.Header{"Content-Type": {contentType}, "If-None-Match": {"*"}}
+	if contentEncoding != "" {
+		header.Set("Content-Encoding", contentEncoding)
+	}
+	for name, value := range metadata {
+		header.Set(metadataPrefix+name, value)
+	}
+	response, err := c.do(ctx, http.MethodPut, c.objectURL(key, nil), body, header)
+	if err != nil {
+		return err
+	}
+	defer drain(response)
+	if response.StatusCode == http.StatusPreconditionFailed {
+		return fmt.Errorf("S3 PUT %s: %w", key, ErrPreconditionFailed)
+	}
+	if response.StatusCode/100 != 2 {
+		return responseError("PUT", response)
+	}
+	return nil
+}
+
+// Head returns the user metadata of the object at key, keyed by lower-case
+// name without the x-amz-meta- prefix. It returns ErrNotFound when the
+// object does not exist.
+func (c *Client) Head(ctx context.Context, key string) (map[string]string, error) {
+	response, err := c.do(ctx, http.MethodHead, c.objectURL(key, nil), nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer drain(response)
+	if response.StatusCode == http.StatusNotFound {
+		return nil, fmt.Errorf("S3 HEAD %s: %w", key, ErrNotFound)
+	}
+	if response.StatusCode/100 != 2 {
+		return nil, responseError("HEAD", response)
+	}
+	metadata := map[string]string{}
+	for name, values := range response.Header {
+		if len(name) > len(metadataPrefix) && strings.EqualFold(name[:len(metadataPrefix)], metadataPrefix) && len(values) > 0 {
+			metadata[strings.ToLower(name[len(metadataPrefix):])] = values[0]
+		}
+	}
+	return metadata, nil
 }
 
 // Object is an open object body. Callers close Body.
