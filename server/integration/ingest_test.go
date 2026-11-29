@@ -78,6 +78,10 @@ func TestComposeBatchRetryCollapses(t *testing.T) {
 	}
 }
 
+// TestComposeOverLimitBatchesGet413 sends each over-limit batch between two
+// valid batches on one keep-alive client. The collector rejects a large batch
+// before reading its body, so the edge must announce that it closes the
+// connection; otherwise the next batch is written into a closing socket.
 func TestComposeOverLimitBatchesGet413(t *testing.T) {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	tooMany := fmt.Sprintf(`{"schema_version":1,"batch_id":%q,"sent_at":%q,"events":[%s]}`,
@@ -88,7 +92,12 @@ func TestComposeOverLimitBatchesGet413(t *testing.T) {
 		"2.5 MB plus 1": {tooLarge, "batch_too_large"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			status, body := sendIntegrationBatch(t, test.body)
+			client := &http.Client{Transport: &http.Transport{}, Timeout: 30 * time.Second}
+			t.Cleanup(client.CloseIdleConnections)
+			if status, _, body := sendIntegrationBatch(t, client, batchFixture); status != http.StatusOK {
+				t.Fatalf("valid batch before the over-limit batch got HTTP %d %s", status, body)
+			}
+			status, closing, body := sendIntegrationBatch(t, client, test.body)
 			var parsed struct {
 				Code    string `json:"code"`
 				Message string `json:"message"`
@@ -96,6 +105,12 @@ func TestComposeOverLimitBatchesGet413(t *testing.T) {
 			if status != http.StatusRequestEntityTooLarge || json.Unmarshal(body, &parsed) != nil ||
 				parsed.Code != test.code || parsed.Message == "" {
 				t.Fatalf("got HTTP %d %s", status, body)
+			}
+			if !closing {
+				t.Fatal("HTTP 413 did not send Connection: close")
+			}
+			if status, _, body := sendIntegrationBatch(t, client, batchFixture); status != http.StatusOK {
+				t.Fatalf("valid batch after the over-limit batch got HTTP %d %s", status, body)
 			}
 		})
 	}
@@ -109,7 +124,7 @@ type integrationResult struct {
 
 func postIntegrationBatch(t *testing.T, body string) []integrationResult {
 	t.Helper()
-	status, response := sendIntegrationBatch(t, body)
+	status, _, response := sendIntegrationBatch(t, &http.Client{Timeout: 30 * time.Second}, body)
 	var parsed struct {
 		Results []integrationResult `json:"results"`
 	}
@@ -119,14 +134,16 @@ func postIntegrationBatch(t *testing.T, body string) []integrationResult {
 	return parsed.Results
 }
 
-func sendIntegrationBatch(t *testing.T, body string) (int, []byte) {
+// sendIntegrationBatch reports the status, whether the response closes the
+// connection, and the body.
+func sendIntegrationBatch(t *testing.T, client *http.Client, body string) (int, bool, []byte) {
 	t.Helper()
 	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, baseURL(t)+"/v1/batch", strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
 	request.Header.Set("Authorization", "Bearer "+writeKey(t))
-	response, err := (&http.Client{Timeout: 30 * time.Second}).Do(request)
+	response, err := client.Do(request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +152,7 @@ func sendIntegrationBatch(t *testing.T, body string) (int, []byte) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return response.StatusCode, payload
+	return response.StatusCode, response.Close, payload
 }
 
 // clickHouseQuery runs a query as the migration admin inside the ClickHouse

@@ -50,6 +50,21 @@
 
 	@collector path /healthz /v1/*
 	handle @collector {
+		# The collector can reject an upload before reading its body. In full
+		# duplex mode Go's HTTP/1 server then closes the connection without
+		# sending Connection: close if more than 256 KiB stays unread, so a
+		# keep-alive client sends its next request into a closing socket and
+		# gets EOF. Successful uploads read the whole body and stay reusable.
+		# HTTP/2 resets just the stream, and there Connection: close would make
+		# Go send GOAWAY for the whole multiplexed connection.
+		@uploadRejected {
+			method POST
+			not protocol http/2+
+		}
+		header @uploadRejected {
+			>Connection close
+			match status 4xx 5xx
+		}
 		reverse_proxy collector:8080 {
 			header_up X-Forwarded-For {client_ip}
 			transport http {
