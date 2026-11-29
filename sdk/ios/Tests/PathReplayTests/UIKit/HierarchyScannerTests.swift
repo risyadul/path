@@ -154,6 +154,96 @@
       #expect(!isMasked(second, masks, in: window))
     }
 
+    // MARK: Animations
+
+    /// The frame shows the presentation state, so model frames cannot place masks while
+    /// anything moves (a navigation push, a sheet, the keyboard).
+    private static func animate(_ layer: CALayer, _ keyPath: String, from: Any, to: Any) {
+      let animation = CABasicAnimation(keyPath: keyPath)
+      animation.fromValue = from
+      animation.toValue = to
+      animation.duration = 30
+      layer.add(animation, forKey: "test.\(keyPath)")
+    }
+
+    @Test func runningAnimationStopsThePass() {
+      let (window, root) = UIKitFixtures.window()
+      let incoming = UIView(frame: root.bounds)
+      let label = UIKitFixtures.label(
+        "Rp 1.250.000", frame: CGRect(x: 10, y: 100, width: 200, height: 20))
+      incoming.addSubview(label)
+      root.addSubview(incoming)
+      let scanner = UIKitFixtures.scanner()
+      #expect(!scanner.scan(window).isAnimating)
+
+      Self.animate(
+        incoming.layer, "position", from: CGPoint(x: 590, y: 426), to: CGPoint(x: 196, y: 426))
+      let result = scanner.scan(window)
+      #expect(result.isAnimating)
+
+      incoming.layer.removeAllAnimations()
+      #expect(!scanner.scan(window).isAnimating)
+    }
+
+    @Test func fadingOutViewStopsThePass() {
+      // Its model alpha is already 0, but the frame still shows it.
+      let (window, root) = UIKitFixtures.window()
+      let label = UIKitFixtures.label(
+        "Outgoing", frame: CGRect(x: 10, y: 100, width: 200, height: 20))
+      root.addSubview(label)
+      label.alpha = 0
+      Self.animate(label.layer, "opacity", from: 1, to: 0)
+      #expect(UIKitFixtures.scanner().scan(window).isAnimating)
+    }
+
+    @Test func animationOfAMaskedViewStopsThePass() {
+      let (window, root) = UIKitFixtures.window()
+      let card = UIView(frame: CGRect(x: 20, y: 100, width: 300, height: 200))
+      card.pathMasked = true
+      root.addSubview(card)
+      Self.animate(
+        card.layer, "position", from: CGPoint(x: 170, y: 900), to: CGPoint(x: 170, y: 200))
+      #expect(UIKitFixtures.scanner().scan(window).isAnimating)
+    }
+
+    @Test func animationOfTheWindowOrRootStopsThePass() {
+      let (window, root) = UIKitFixtures.window()
+      root.addSubview(
+        UIKitFixtures.label("Text", frame: CGRect(x: 10, y: 100, width: 100, height: 20)))
+      Self.animate(window.layer, "transform.scale", from: 0.9, to: 1)
+      #expect(UIKitFixtures.scanner().scan(window).isAnimating)
+      window.layer.removeAllAnimations()
+      Self.animate(root.layer, "bounds.origin.y", from: 0, to: 100)
+      #expect(UIKitFixtures.scanner().scan(window).isAnimating)
+    }
+
+    @Test func uiViewAnimationStopsThePass() {
+      let (window, root) = UIKitFixtures.window()
+      let sheet = UIView(frame: CGRect(x: 0, y: 852, width: 393, height: 400))
+      sheet.addSubview(
+        UIKitFixtures.label("Card 4111", frame: CGRect(x: 10, y: 10, width: 200, height: 20)))
+      root.addSubview(sheet)
+      UIView.animate(withDuration: 30) { sheet.frame.origin.y = 452 }
+      #expect(UIKitFixtures.scanner().scan(window).isAnimating)
+    }
+
+    /// Runs only where the render server keeps presentation copies (a host app).
+    @Test func masksFollowPresentationFrames() throws {
+      let (window, root) = UIKitFixtures.window()
+      let label = UIKitFixtures.label(
+        "Secret", frame: CGRect(x: 10, y: 100, width: 200, height: 20))
+      root.addSubview(label)
+      CATransaction.flush()
+      guard label.layer.presentation() != nil else {
+        print("PATH_REPLAY_SKIP masksFollowPresentationFrames: no presentation layers")
+        return
+      }
+      // Moved in the model but not committed yet: the frame still shows the old position.
+      label.frame.origin.y = 400
+      let masks = UIKitFixtures.scanner().scan(window).masks
+      #expect(masks.contains { $0.contains(CGRect(x: 10.5, y: 100.5, width: 199, height: 19)) })
+    }
+
     @Test func maskAllFallbackMasksTheWindow() {
       let (window, root) = UIKitFixtures.window()
       root.addSubview(UIView(frame: CGRect(x: 0, y: 0, width: 10, height: 10)))

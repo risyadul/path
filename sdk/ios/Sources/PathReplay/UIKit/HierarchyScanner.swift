@@ -8,6 +8,11 @@
   /// Masked by default: labels with text, text fields and text views, image views with a
   /// non-symbol image, web views, and SwiftUI text and image content. Precedence is in
   /// `MaskPolicy`; a masked view's subviews are not visited, since its rectangle covers them.
+  ///
+  /// The frame is drawn from the presentation state (`drawHierarchy(afterScreenUpdates: false)`),
+  /// so the pass stops as soon as the window or a visited view has a running animation: during
+  /// a push, a sheet or a keyboard transition, model frames would put masks where content is
+  /// going, not where it is drawn. Rectangles come from presentation layers when they exist.
   @MainActor
   final class HierarchyScanner {
     struct Result {
@@ -16,6 +21,9 @@
       var visitedViews: Int
       /// The deadline passed before the pass finished; the masks are incomplete.
       var isAborted: Bool
+      /// The window or a visited view is animating; the masks are incomplete and must not be
+      /// used.
+      var isAnimating = false
     }
 
     private static let deadlineCheckInterval = 32
@@ -28,6 +36,7 @@
 
     // Per-pass state, kept in properties so the recursion passes few arguments.
     private var window: UIWindow?
+    private var windowPresentation: CALayer?
     private var masks: [CGRect] = []
     private var swiftUIContent: [CGRect] = []
     private var unmaskRegions: [CGRect] = []
@@ -35,6 +44,8 @@
     private var visited = 0
     private var deadline: UInt64 = .max
     private var isAborted = false
+    private var isAnimating = false
+    private var isStopped: Bool { isAborted || isAnimating }
 
     init(nowNanoseconds: @escaping () -> UInt64) {
       self.nowNanoseconds = nowNanoseconds
@@ -45,7 +56,11 @@
       if rules.masksEverything {
         return Result(masks: [window.bounds], visitedViews: 0, isAborted: false)
       }
+      if window.layer.animationKeys() != nil {
+        return Result(masks: [], visitedViews: 0, isAborted: false, isAnimating: true)
+      }
       self.window = window
+      windowPresentation = window.layer.presentation()
       self.deadline = deadline
       masks.removeAll(keepingCapacity: true)
       swiftUIContent.removeAll(keepingCapacity: true)
@@ -53,19 +68,22 @@
       path.removeAll(keepingCapacity: true)
       visited = 0
       isAborted = false
+      isAnimating = false
       visitChildren(of: window, clip: window.bounds, inheritsUnmask: false, rules: rules)
       for rect in swiftUIContent where !unmaskRegions.contains(where: { $0.contains(rect) }) {
         masks.append(rect)
       }
       self.window = nil
-      return Result(masks: masks, visitedViews: visited, isAborted: isAborted)
+      windowPresentation = nil
+      return Result(
+        masks: masks, visitedViews: visited, isAborted: isAborted, isAnimating: isAnimating)
     }
 
     private func visitChildren(
       of view: UIView, clip: CGRect, inheritsUnmask: Bool, rules: MaskRuleSet
     ) {
       for (index, subview) in view.subviews.enumerated() {
-        if isAborted { return }
+        if isStopped { return }
         visit(subview, index: index, clip: clip, inheritsUnmask: inheritsUnmask, rules: rules)
       }
     }
@@ -73,7 +91,13 @@
     private func visit(
       _ view: UIView, index: Int, clip: CGRect, inheritsUnmask: Bool, rules: MaskRuleSet
     ) {
-      guard !view.isHidden, view.alpha > 0.01, let window else { return }
+      guard !view.isHidden, let window else { return }
+      // Before the alpha check: a view fading out has a model alpha of 0 but is still drawn.
+      if view.layer.animationKeys() != nil {
+        isAnimating = true
+        return
+      }
+      guard view.alpha > 0.01 else { return }
       visited += 1
       if visited % Self.deadlineCheckInterval == 0, nowNanoseconds() > deadline {
         isAborted = true
@@ -101,7 +125,7 @@
 
       let resolution = MaskPolicy.resolve(inputs)
       if resolution == .mask {
-        let rect = view.convert(view.bounds, to: window).intersection(clip)
+        let rect = windowRect(of: view, in: window).intersection(clip)
         if !rect.isNull, !rect.isEmpty { masks.append(rect) }
         return
       }
@@ -111,13 +135,22 @@
       let isUnmasked = resolution == .unmaskSubtree
       var childClip = clip
       if view.clipsToBounds {
-        childClip = clip.intersection(view.convert(view.bounds, to: window))
+        childClip = clip.intersection(windowRect(of: view, in: window))
         if childClip.isNull || childClip.isEmpty { return }
       }
       if traits.isSwiftUI, !isUnmasked {
         collectContentLayers(of: view.layer, in: window, clip: childClip)
       }
       visitChildren(of: view, clip: childClip, inheritsUnmask: isUnmasked, rules: rules)
+    }
+
+    /// The view's rectangle as the frame shows it: from the presentation layers when the render
+    /// server has them, otherwise from the model.
+    private func windowRect(of view: UIView, in window: UIWindow) -> CGRect {
+      if let windowPresentation, let presentation = view.layer.presentation() {
+        return presentation.convert(presentation.bounds, to: windowPresentation)
+      }
+      return view.convert(view.bounds, to: window)
     }
 
     private func classify(

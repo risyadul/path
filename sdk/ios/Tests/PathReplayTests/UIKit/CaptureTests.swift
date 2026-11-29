@@ -142,6 +142,113 @@
       }
     }
 
+    // MARK: Moving screens
+
+    private final class DrawCounter {
+      var draws = 0
+    }
+
+    private static func countingRecorder(
+      _ harness: PipelineHarness, center: NotificationCenter = NotificationCenter()
+    ) -> (ReplayRecorder, DrawCounter) {
+      let counter = DrawCounter()
+      let capturer = FrameCapturer { window in
+        counter.draws += 1
+        guard let context = UIGraphicsGetCurrentContext() else { return false }
+        window.layer.render(in: context)
+        return true
+      }
+      let recorder = ReplayRecorder(
+        pipeline: harness.pipeline, budget: MainThreadBudget(maxRollingPercent: 100),
+        capturer: capturer, notificationCenter: center)
+      return (recorder, counter)
+    }
+
+    private static func recordingHarness() -> PipelineHarness {
+      let harness = PipelineHarness()
+      harness.host.state.isUploadPaused = true
+      harness.refresh()
+      return harness
+    }
+
+    @Test func animatingScreenIsNotDrawn() {
+      let (window, root) = UIKitFixtures.window()
+      let sheet = UIView(frame: CGRect(x: 0, y: 452, width: 393, height: 400))
+      sheet.addSubview(
+        UIKitFixtures.label("Card 4111", frame: CGRect(x: 10, y: 10, width: 200, height: 20)))
+      root.addSubview(sheet)
+      let move = CABasicAnimation(keyPath: "position.y")
+      move.fromValue = 1052
+      move.toValue = 652
+      move.duration = 30
+      sheet.layer.add(move, forKey: "present")
+      let harness = Self.recordingHarness()
+      let (recorder, counter) = Self.countingRecorder(harness)
+
+      #expect(recorder.capture(window) == .animating)
+      harness.drain()
+      #expect(counter.draws == 0)
+      #expect(recorder.counters.skippedAnimating == 1)
+      #expect(harness.stats.framesReceived == 0)
+
+      sheet.layer.removeAllAnimations()
+      #expect(recorder.capture(window) == .finished)
+      harness.drain()
+      #expect(counter.draws == 1)
+      // A cold first capture may go over budget and is then dropped by design.
+      #expect(harness.stats.framesReceived + recorder.counters.overBudget == 1)
+    }
+
+    @Test func keyboardAnimationSkipsCapture() {
+      let (window, _) = UIKitFixtures.window()
+      let harness = Self.recordingHarness()
+      let center = NotificationCenter()
+      let (recorder, counter) = Self.countingRecorder(harness, center: center)
+
+      center.post(name: UIResponder.keyboardWillShowNotification, object: nil)
+      #expect(recorder.capture(window) == .animating)
+      center.post(name: UIResponder.keyboardDidShowNotification, object: nil)
+      #expect(recorder.capture(window) == .finished)
+      center.post(name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
+      #expect(recorder.capture(window) == .animating)
+      center.post(name: UIResponder.keyboardDidChangeFrameNotification, object: nil)
+      center.post(name: UIResponder.keyboardWillHideNotification, object: nil)
+      #expect(recorder.capture(window) == .animating)
+      center.post(name: UIResponder.keyboardDidHideNotification, object: nil)
+      #expect(recorder.capture(window) == .finished)
+      #expect(counter.draws == 2)
+    }
+
+    @Test func keyboardWithoutADidNotificationStopsCountingAsAnimating() {
+      var now: CFTimeInterval = 100
+      let tracker = KeyboardAnimationTracker(now: { now })
+      let center = NotificationCenter()
+      tracker.start(center: center)
+      center.post(name: UIResponder.keyboardWillShowNotification, object: nil)
+      #expect(tracker.isAnimating)
+      now += KeyboardAnimationTracker.maxAnimationDuration + 0.01
+      #expect(!tracker.isAnimating)
+    }
+
+    @Test func navigationTransitionSkipsCapture() {
+      let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+      let navigation = UINavigationController(rootViewController: UIViewController())
+      window.rootViewController = navigation
+      window.isHidden = false
+      window.layoutIfNeeded()
+      #expect(!ReplayRecorder.isTransitioning(window))
+      let next = UIViewController()
+      next.view.addSubview(
+        UIKitFixtures.label("Balance", frame: CGRect(x: 10, y: 100, width: 200, height: 20)))
+      navigation.pushViewController(next, animated: true)
+      window.layoutIfNeeded()
+      // Either the coordinator or the push's layer animations hold the capture back.
+      let harness = Self.recordingHarness()
+      let (recorder, counter) = Self.countingRecorder(harness)
+      #expect(recorder.capture(window) == .animating)
+      #expect(counter.draws == 0)
+    }
+
     @Test func secureScreenIsNeverDrawn() throws {
       let (window, root) = UIKitFixtures.window()
       let secret = UILabel(frame: CGRect(x: 20, y: 200, width: 353, height: 120))

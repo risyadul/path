@@ -69,10 +69,15 @@
       case finished
       /// Try again shortly, still dirty.
       case retry
+      /// Something on screen is moving; try again once it has had time to settle.
+      case animating
     }
 
     static let idleSleepThreshold: CFTimeInterval = 0.02
     static let busyRetryDelay: TimeInterval = 0.1
+    /// Longer than a busy retry, so a looping animation costs at most a few partial passes a
+    /// second.
+    static let animationRetryDelay: TimeInterval = 0.3
     /// Continuous animations never leave the main thread idle; capture anyway after this,
     /// provided the last iteration was not slow.
     static let maxIdleWait: CFTimeInterval = 2
@@ -166,6 +171,8 @@
       switch onCapture() {
       case .retry:
         arm(at: now + Self.busyRetryDelay)
+      case .animating:
+        arm(at: now + Self.animationRetryDelay)
       case .finished:
         isDirty = false
         dirtySince = nil

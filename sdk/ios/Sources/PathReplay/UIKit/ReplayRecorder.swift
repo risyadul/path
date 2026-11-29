@@ -27,6 +27,8 @@
       var overBudget = 0
       var drawFailures = 0
       var securePlaceholders = 0
+      /// Skipped because something on screen was moving (see `HierarchyScanner`).
+      var skippedAnimating = 0
     }
 
     let pipeline: ReplayPipeline
@@ -35,6 +37,7 @@
     let scanner: HierarchyScanner
     let capturer: FrameCapturer
     let touches = TouchRecorder()
+    let keyboard = KeyboardAnimationTracker()
     private(set) var settings: RecordingSettings?
     private(set) var counters = Counters()
     /// Main-thread nanoseconds of recent captures, for diagnostics and tests.
@@ -52,6 +55,7 @@
     init(
       pipeline: ReplayPipeline, budget: MainThreadBudget = .shared,
       capturer: FrameCapturer = FrameCapturer(),
+      notificationCenter: NotificationCenter = .default,
       nowNanoseconds: @escaping () -> UInt64 = { DispatchTime.now().uptimeNanoseconds }
     ) {
       self.pipeline = pipeline
@@ -63,6 +67,8 @@
       scheduler.onCapture = { [unowned self] in captureIfPossible() }
       touches.onTouch = { [unowned self] in scheduler.markDirty() }
       touches.handOff = { [pipeline] in pipeline.append($0) }
+      keyboard.onSettled = { [unowned self] in scheduler.markDirty() }
+      keyboard.start(center: notificationCenter)
     }
 
     /// Installs the UIKit hooks and lifecycle observers. Throws when a hook cannot be installed.
@@ -74,14 +80,6 @@
         center.addObserver(
           forName: UIApplication.willResignActiveNotification, object: nil, queue: .main
         ) { [weak self] _ in MainActor.assumeIsolated { self?.setAppActive(false) } })
-      observers.append(
-        center.addObserver(
-          forName: UIApplication.keyboardDidShowNotification, object: nil, queue: .main
-        ) { [weak self] _ in MainActor.assumeIsolated { self?.scheduler.markDirty() } })
-      observers.append(
-        center.addObserver(
-          forName: UIApplication.keyboardDidHideNotification, object: nil, queue: .main
-        ) { [weak self] _ in MainActor.assumeIsolated { self?.scheduler.markDirty() } })
       let pipeline = pipeline
       lifecycle = AppLifecycle(
         onForeground: { [weak self] in
@@ -163,18 +161,30 @@
             width: Float(window.bounds.width), height: Float(window.bounds.height)))
         return .finished
       }
-      let (frame, report) = budget.measure(maxCallNanoseconds: Self.maxCaptureNanoseconds) {
+      if keyboard.isAnimating || Self.isTransitioning(window) {
+        counters.skippedAnimating += 1
+        return .animating
+      }
+      let (attempt, report) = budget.measure(maxCallNanoseconds: Self.maxCaptureNanoseconds) {
         captureFrame(window)
       }
       counters.captures += 1
       recordTiming(report.elapsedNanoseconds)
-      if report.isCallBudgetExceeded {
-        counters.overBudget += 1
-        if let frame { capturer.recycle(frame.bitmap) }
-        strike("capture_over_budget")
+      let frame: CapturedFrame
+      switch attempt {
+      case .animating:
+        counters.skippedAnimating += 1
+        return .animating
+      case .none:
+        if report.isCallBudgetExceeded { overBudget(nil) }
         return .finished
+      case .frame(let captured):
+        if report.isCallBudgetExceeded {
+          overBudget(captured)
+          return .finished
+        }
+        frame = captured
       }
-      guard let frame else { return .finished }
       isFrameInFlight = true
       let bitmap = frame.bitmap
       pipeline.submit(frame) { [weak self] in
@@ -184,24 +194,39 @@
       return .finished
     }
 
-    private func captureFrame(_ window: UIWindow) -> CapturedFrame? {
+    private func overBudget(_ frame: CapturedFrame?) {
+      counters.overBudget += 1
+      if let frame { capturer.recycle(frame.bitmap) }
+      strike("capture_over_budget")
+    }
+
+    private enum Attempt {
+      case frame(CapturedFrame)
+      /// Something moved; the window was not drawn.
+      case animating
+      /// Nothing to submit (aborted pass, failed draw).
+      case none
+    }
+
+    private func captureFrame(_ window: UIWindow) -> Attempt {
       let start = nowNanoseconds()
-      guard let geometry = FrameCapturer.geometry(for: window.bounds) else { return nil }
+      guard let geometry = FrameCapturer.geometry(for: window.bounds) else { return .none }
       let deadline = start + Self.maxCaptureNanoseconds - min(drawEstimate, 3_000_000)
       let scan = scanner.scan(window, deadline: deadline)
+      if scan.isAnimating { return .animating }
       if scan.isAborted {
         counters.aborted += 1
         consecutiveAborts += 1
         if consecutiveAborts >= Self.maxConsecutiveAborts {
           strike("hierarchy_too_large", force: true)
         }
-        return nil
+        return .none
       }
       consecutiveAborts = 0
       let drawStart = nowNanoseconds()
       guard let bitmap = capturer.draw(window, geometry: geometry) else {
         counters.drawFailures += 1
-        return nil
+        return .none
       }
       let drawCost = nowNanoseconds() - drawStart
       drawEstimate = (drawEstimate * 3 + drawCost) / 4
@@ -212,10 +237,11 @@
         )
       }
       let bounds = window.bounds
-      return CapturedFrame(
-        bitmap: bitmap, masks: masks, timestampMs: ReplayPipeline.milliseconds(Date()),
-        viewport: ReplayViewport(width: Float(bounds.width), height: Float(bounds.height)),
-        pxPerPoint: Float(scale))
+      return .frame(
+        CapturedFrame(
+          bitmap: bitmap, masks: masks, timestampMs: ReplayPipeline.milliseconds(Date()),
+          viewport: ReplayViewport(width: Float(bounds.width), height: Float(bounds.height)),
+          pxPerPoint: Float(scale)))
     }
 
     private func strike(_ reason: String, force: Bool = false) {
@@ -229,6 +255,26 @@
     private func recordTiming(_ nanoseconds: UInt64) {
       if recentCaptureNanoseconds.count >= 128 { recentCaptureNanoseconds.removeFirst() }
       recentCaptureNanoseconds.append(nanoseconds)
+    }
+
+    /// A navigation, tab or presentation transition is running for a visible view controller.
+    static func isTransitioning(_ window: UIWindow) -> Bool {
+      var controller = window.rootViewController
+      var depth = 0
+      while let current = controller, depth < 16 {
+        depth += 1
+        if current.transitionCoordinator != nil { return true }
+        if let presented = current.presentedViewController {
+          controller = presented
+        } else if let navigation = current as? UINavigationController {
+          controller = navigation.topViewController
+        } else if let tabs = current as? UITabBarController {
+          controller = tabs.selectedViewController
+        } else {
+          controller = nil
+        }
+      }
+      return false
     }
 
     /// A screen the app marked secure: the window, or the view of the visible view controller
