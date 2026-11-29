@@ -13,6 +13,7 @@ final class PipelineHarness: @unchecked Sendable {
   private let lock = NSLock()
   private var requestsStorage: [StubURLProtocol.Request] = []
   private var replies: [StubURLProtocol.Reply] = []
+  private var requestHook: (@Sendable () -> Void)?
   private var token: UUID?
 
   var requests: [StubURLProtocol.Request] { lock.withLock { requestsStorage } }
@@ -42,10 +43,14 @@ final class PipelineHarness: @unchecked Sendable {
         limits: limits, refreshInterval: nil))
     token = StubURLProtocol.register(host: hostName) { [weak self] request in
       guard let self else { return .json(500, "") }
-      return self.lock.withLock {
+      let (reply, hook) = self.lock.withLock {
         self.requestsStorage.append(request)
-        return self.replies.isEmpty ? .json(200, "") : self.replies.removeFirst()
+        let reply =
+          self.replies.isEmpty ? StubURLProtocol.Reply.json(200, "") : self.replies.removeFirst()
+        return (reply, self.requestHook)
       }
+      hook?()
+      return reply
     }
     if replayOptedIn { pipeline.setReplayConsent(true) }
     pipeline.start()
@@ -55,6 +60,11 @@ final class PipelineHarness: @unchecked Sendable {
   deinit {
     if let token { StubURLProtocol.unregister(host: hostName, token: token) }
     if ownsDirectory { try? FileManager.default.removeItem(at: directory) }
+  }
+
+  /// Runs on the URL loading thread for each request, before its reply.
+  func onRequest(_ hook: @escaping @Sendable () -> Void) {
+    lock.withLock { requestHook = hook }
   }
 
   func reply(_ replies: StubURLProtocol.Reply...) {

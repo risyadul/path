@@ -67,7 +67,6 @@ struct ReplayGateTests {
     ("session", .noSession),
     ("unconfigured", .notConfigured),
     ("jank", .disabledForSession),
-    ("process", .disabledForProcess),
     ("budget", .overBudget),
   ])
   func blocksRecording(change: String, reason: ReplayOffReason) {
@@ -85,8 +84,7 @@ struct ReplayGateTests {
     case "session": host.sessionID = nil
     case "unconfigured": host.isConfigured = false
     case "jank": switches.disabledSessionID = host.sessionID
-    case "budget": switches.isOverBudget = true
-    default: switches.isDisabledForProcess = true
+    default: switches.isOverBudget = true
     }
     #expect(ReplayGate.decide(host: host, switches: switches) == .off(reason))
   }

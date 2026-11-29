@@ -12,9 +12,6 @@ final class ReplayPipeline: @unchecked Sendable {
     var screenChanged: @MainActor @Sendable () -> Void = {}
   }
 
-  /// Repeated storage failures turn replay off for the rest of the process.
-  static let maxStorageFailures = 3
-
   let queue = DispatchQueue(label: "com.risyadul.path.replay", qos: .utility)
   private let environment: ReplayEnvironment
   private let callbacks: Callbacks
@@ -44,6 +41,7 @@ final class ReplayPipeline: @unchecked Sendable {
   private var pendingFinalizations = 0
   private var afterFinalizations: [() -> Void] = []
   private var isUploading = false
+  private var inFlightTask: URLSessionDataTask?
   private var isUploadPausedForProcess = false
   private var retryTimer: DispatchSourceTimer?
   private var backoff = Backoff()
@@ -442,13 +440,15 @@ final class ReplayPipeline: @unchecked Sendable {
     lastFrameHash = nil
     lastWasSecure = false
     cancelRetry()
+    // The chunk being sent was deleted with the rest; stop sending what is left of it.
+    inFlightTask?.cancel()
     store?.deleteAll()
   }
 
   // MARK: Storage
 
   private func openStoreIfNeeded() {
-    guard store == nil, !switches.isDisabledForProcess else { return }
+    guard store == nil else { return }
     do {
       let opened = try ReplayStore(
         parent: environment.storageDirectory(), limits: environment.limits)
@@ -476,14 +476,16 @@ final class ReplayPipeline: @unchecked Sendable {
     }
   }
 
+  /// Handled here, never by the process-wide kill switch: replay stops for the current session
+  /// and the next session tries the disk again. Analytics is unaffected.
   private func storageFailed(_ error: any Error) {
     stats.storageFailures += 1
-    log.debug("Replay storage error (\(type(of: error)))")
-    guard stats.storageFailures >= Self.maxStorageFailures else { return }
-    switches.isDisabledForProcess = true
-    stats.disabledReason = "storage_failures"
-    log.fault("Replay disabled for this process after repeated storage errors")
+    stats.disabledReason = "storage_failure"
+    log.fault("Replay disabled for this session after a storage error (\(type(of: error)))")
     dropOpenChunk()
+    if let sessionID = decision.settings?.sessionID ?? host?.sessionID {
+      switches.disabledSessionID = sessionID
+    }
     updateDecision()
   }
 
@@ -535,9 +537,28 @@ final class ReplayPipeline: @unchecked Sendable {
     sendNextChunk()
   }
 
+  /// Reads the engine state again before each chunk: the cached state can be a refresh old,
+  /// and a chunk must not leave after the user opted out.
   private func sendNextChunk() {
-    guard canUpload, retryTimer == nil, let store, let host, let endpoint = host.endpoint,
-      let writeKey = host.writeKey
+    guard canUpload, retryTimer == nil, store?.chunks.isEmpty == false else {
+      return completeUploads()
+    }
+    isUploading = true
+    environment.host.readState(touchingSessionAt: nil) { [weak self] state in
+      guard let self else { return }
+      self.queue.async { self.send(afterReading: state) }
+    }
+  }
+
+  private func send(afterReading state: ReplayHostState) {
+    isUploading = false
+    host = state
+    if state.isConfigured, !state.isOptedIn {
+      discardEverything()
+      updateDecision()
+    }
+    guard canUpload, retryTimer == nil, let store, let endpoint = state.endpoint,
+      let writeKey = state.writeKey
     else { return completeUploads() }
     stats.chunksDroppedByCaps += store.enforceCaps(now: environment.now())
     guard let next = store.chunks.first else { return completeUploads() }
@@ -550,7 +571,7 @@ final class ReplayPipeline: @unchecked Sendable {
     }
     let request = ReplayUpload.request(endpoint: endpoint, writeKey: writeKey, gzippedBody: body)
     isUploading = true
-    urlSession.dataTask(with: request) { [weak self] _, response, error in
+    let task = urlSession.dataTask(with: request) { [weak self] _, response, error in
       guard let self else { return }
       self.queue.async {
         let outcome: ReplayUpload.Outcome
@@ -564,11 +585,14 @@ final class ReplayPipeline: @unchecked Sendable {
         }
         self.finishUpload(next, outcome: outcome)
       }
-    }.resume()
+    }
+    inFlightTask = task
+    task.resume()
   }
 
   private func finishUpload(_ chunk: QueuedChunk, outcome: ReplayUpload.Outcome) {
     isUploading = false
+    inFlightTask = nil
     switch outcome {
     case .delivered:
       store?.delete(chunk)

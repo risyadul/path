@@ -42,7 +42,6 @@ enum ReplayOffReason: String, Equatable, Sendable {
   case notSampled = "not_sampled"
   case networkNotAllowed = "network_not_allowed"
   case disabledForSession = "disabled_for_session"
-  case disabledForProcess = "disabled_for_process"
   case overBudget = "capture_over_budget"
 }
 
@@ -60,7 +59,6 @@ enum ReplayDecision: Equatable, Sendable {
 enum ReplayGate {
   struct Switches: Equatable, Sendable {
     var isReplayOptedIn = false
-    var isDisabledForProcess = false
     /// The session whose replay self-protection turned off.
     var disabledSessionID: String?
     /// Captures do not fit the main-thread budget on this device and build.
@@ -97,7 +95,6 @@ enum ReplayGate {
   private static func blockingReason(host: ReplayHostState?, switches: Switches)
     -> ReplayOffReason?
   {
-    if switches.isDisabledForProcess { return .disabledForProcess }
     guard let host, host.isConfigured else { return .notConfigured }
     if host.isTripped { return .killSwitch }
     guard host.isOptedIn else { return .analyticsOptedOut }

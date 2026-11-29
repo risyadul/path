@@ -238,6 +238,31 @@ struct ReplayPipelineTests {
     #expect(harness.decision.settings?.sessionID == "0190a000-0000-7000-8000-000000000002")
   }
 
+  // MARK: Storage errors
+
+  /// Replay's disk is its own problem: the session stops recording, the next one tries again,
+  /// and the process-wide kill switch is never tripped.
+  @MainActor @Test func storageErrorsDisableTheSessionOnly() throws {
+    let harness = PipelineHarness()
+    harness.host.state.isUploadPaused = true
+    harness.refresh()
+    let queue = try unwrap(harness.pipeline.inspect { $0.storeDirectory })
+    try FileManager.default.removeItem(at: queue)
+    try Data().write(to: queue)  // a file where the folder was: every write fails
+    defer { try? FileManager.default.removeItem(at: queue) }
+
+    harness.submit(PipelineHarness.frame(seed: 1, at: Self.t0))
+    harness.closeChunk()
+    #expect(harness.stats.storageFailures == 1)
+    #expect(harness.stats.disabledReason == "storage_failure")
+    #expect(harness.decision == .off(.disabledForSession))
+    #expect(!PathKillSwitch.isTripped)
+
+    harness.host.state.sessionID = "0190a000-0000-7000-8000-000000000002"
+    harness.refresh()
+    #expect(harness.decision.settings?.sessionID == "0190a000-0000-7000-8000-000000000002")
+  }
+
   // MARK: Capture budget
 
   @Test func overBudgetVerdictStopsRecordingForThisBuildForSevenDays() throws {
@@ -305,6 +330,29 @@ struct ReplayPipelineTests {
     harness.host.state.isUploadPaused = false
     harness.refresh()
     return harness
+  }
+
+  /// The engine state can be up to a refresh old; consent is read again right before each
+  /// chunk is sent, so a chunk is never sent after an opt-out.
+  @Test func rereadsConsentBeforeSendingEachChunk() async throws {
+    let harness = PipelineHarness()
+    harness.host.state.isUploadPaused = true
+    harness.refresh()
+    for index in 0..<2 {
+      harness.submit(PipelineHarness.frame(seed: UInt64(index), at: Self.t0 + Int64(index) * 1000))
+      harness.closeChunk()
+    }
+    let host = harness.host
+    harness.onRequest {
+      // The user opts out of analytics while the first chunk is in flight.
+      host.state.isOptedIn = false
+    }
+    harness.host.state.isUploadPaused = false
+    harness.refresh()
+    await harness.uploadAndWait()
+
+    #expect(harness.requests.count == 1)
+    #expect(harness.chunks.isEmpty)  // the opt-out deleted the unsent one
   }
 
   @Test func uploadsGzippedProtobufAndDeletesOnSuccess() async throws {
