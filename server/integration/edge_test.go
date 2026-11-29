@@ -5,6 +5,7 @@ package integration
 import (
 	"bufio"
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,6 +33,10 @@ func TestComposeCaddyConnectionLimit(t *testing.T) {
 	if caddyRestarts(t) != 0 {
 		t.Fatal("Caddy had already restarted before the test")
 	}
+	// Earlier tests leave keep-alive connections in the shared transport, and
+	// each one counts toward this source's cap.
+	http.DefaultTransport.(*http.Transport).CloseIdleConnections()
+	waitForEdgeConnections(t, 0)
 	dial := func() net.Conn {
 		t.Helper()
 		conn, err := net.DialTimeout("tcp", address.Host, 3*time.Second)
@@ -81,6 +87,8 @@ func TestComposeCaddyConnectionLimit(t *testing.T) {
 		openIdle()
 		if len(idle) == capPerSource-2 {
 			checkUpload()
+			// The edge releases the upload's slot only after it sees the close.
+			waitForEdgeConnections(t, len(idle))
 		}
 	}
 	overflow := dial()
@@ -99,6 +107,7 @@ func TestComposeCaddyConnectionLimit(t *testing.T) {
 		conn.Close()
 	}
 	idle = nil
+	waitForEdgeConnections(t, 0)
 	checkUpload()
 	if caddyRestarts(t) != 0 || compose(t, "ps", "-q", "caddy") != caddyID {
 		t.Fatal("Caddy restarted or was replaced")
@@ -197,4 +206,73 @@ func caddyRestarts(t *testing.T) int {
 		t.Fatal(err)
 	}
 	return count
+}
+
+// waitForEdgeConnections waits until HAProxy holds exactly want connections
+// from clients outside its container. Closing a socket here frees its slot in
+// the edge's per-source count only after the close crosses the Docker port
+// forward, so tests that fill the cap wait for the count to settle first.
+func waitForEdgeConnections(t *testing.T, want int) {
+	t.Helper()
+	const settle = 10 * time.Second
+	start := time.Now()
+	for {
+		held := edgeClientConnections(t)
+		if held == want {
+			return
+		}
+		if time.Since(start) > settle {
+			t.Fatalf("edge still holds %d client connections after %s, want %d", held, settle, want)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// edgeClientConnections counts the sockets HAProxy has accepted on :8080 and
+// not yet closed (ESTABLISHED or CLOSE_WAIT), excluding its own loopback
+// healthcheck. In the Compose test setup every host connection arrives from
+// one source, so this is the per-source count that the edge limits.
+func edgeClientConnections(t *testing.T) int {
+	t.Helper()
+	const (
+		listenPort  = "1F90" // 8080
+		established = "01"
+		closeWait   = "08"
+	)
+	held := 0
+	for line := range strings.Lines(compose(t, "exec", "-T", "edge", "cat", "/proc/net/tcp", "/proc/net/tcp6")) {
+		fields := strings.Fields(line)
+		if len(fields) < 4 || (fields[3] != established && fields[3] != closeWait) {
+			continue
+		}
+		_, localPort, _ := strings.Cut(fields[1], ":")
+		remote, _, _ := strings.Cut(fields[2], ":")
+		if localPort != listenPort {
+			continue
+		}
+		ip, err := procNetIP(remote)
+		if err != nil {
+			t.Fatalf("parse /proc/net/tcp address %q: %v", fields[2], err)
+		}
+		if !ip.IsLoopback() {
+			held++
+		}
+	}
+	return held
+}
+
+// procNetIP decodes an address from /proc/net/tcp{,6}, which prints each
+// 32-bit word of the address in host (little-endian) byte order.
+func procNetIP(text string) (net.IP, error) {
+	raw, err := hex.DecodeString(text)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) != net.IPv4len && len(raw) != net.IPv6len {
+		return nil, fmt.Errorf("unexpected address length %d", len(raw))
+	}
+	for word := 0; word < len(raw); word += 4 {
+		slices.Reverse(raw[word : word+4])
+	}
+	return net.IP(raw), nil
 }
