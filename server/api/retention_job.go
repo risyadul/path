@@ -17,6 +17,9 @@ const (
 	replayPrefix       = "replay/"
 	// One day of one project holds far fewer than 1,000 pages of chunks.
 	maxDeletePasses = 1000
+	// Replay objects of a project that is gone from Postgres are deleted
+	// once it has been missing this long in a row.
+	orphanGrace = 7 * 24 * time.Hour
 )
 
 // objectSweeper is the part of *s3.Client the retention job uses.
@@ -25,15 +28,30 @@ type objectSweeper interface {
 	DeleteObjects(ctx context.Context, keys []string) error
 }
 
+// orphanTracker remembers since when each replay prefix of a project that
+// no longer exists has been seen (Postgres replay_orphan_projects).
+type orphanTracker interface {
+	// ReplayOrphans records now for ids not tracked yet, stops tracking ids
+	// not in the list and returns when each id was first seen.
+	ReplayOrphans(ctx context.Context, ids []string, now time.Time) (map[string]time.Time, error)
+	ForgetReplayOrphan(ctx context.Context, id string) error
+}
+
 // replayRetention deletes replay objects past each project's retention.
 // Objects live under replay/{project}/{yyyy}/{mm}/{dd}/, keyed by the day
-// the chunk started, so whole days are removed once the day is older than
+// the session started, so whole days are removed once the day is older than
 // the retention. Index rows expire by TTL, and the API hides rows past the
 // current retention until then.
+//
+// replay/{project}/ prefixes of projects deleted from Postgres are removed
+// after orphanGrace. Their index rows cannot be deleted with the API's
+// read-only ClickHouse account; they are unreachable without the project
+// and expire by TTL. Nothing outside replay/ is ever listed or deleted.
 type replayRetention struct {
 	logger   *slog.Logger
 	projects func(context.Context) (map[string]int, error)
 	objects  objectSweeper
+	orphans  orphanTracker
 	now      func() time.Time
 }
 
@@ -76,6 +94,54 @@ func (j *replayRetention) sweep(ctx context.Context) (int, error) {
 		deleted += n
 		if err != nil {
 			return deleted, fmt.Errorf("project %s: %w", projectID, err)
+		}
+	}
+	n, err := j.sweepOrphans(ctx, retentions)
+	deleted += n
+	if err != nil {
+		return deleted, fmt.Errorf("deleted projects: %w", err)
+	}
+	return deleted, nil
+}
+
+// sweepOrphans deletes the replay objects of projects that have been gone
+// from Postgres for at least orphanGrace. Prefixes that are not a project
+// UUID are left alone.
+func (j *replayRetention) sweepOrphans(ctx context.Context, known map[string]int) (int, error) {
+	roots, err := j.prefixes(ctx, replayPrefix)
+	if err != nil {
+		return 0, err
+	}
+	var ids []string
+	for _, root := range roots {
+		id := strings.TrimSuffix(strings.TrimPrefix(root, replayPrefix), "/")
+		// Project IDs come from Postgres in lowercase, as the collector writes them.
+		if canonical, ok := canonicalUUID(id); !ok || canonical != id {
+			continue
+		}
+		if _, exists := known[id]; !exists {
+			ids = append(ids, id)
+		}
+	}
+	now := j.now().UTC()
+	firstSeen, err := j.orphans.ReplayOrphans(ctx, ids, now)
+	if err != nil {
+		return 0, err
+	}
+	deleted := 0
+	for _, id := range ids {
+		seen, ok := firstSeen[id]
+		if !ok || now.Sub(seen) < orphanGrace {
+			continue
+		}
+		n, err := j.deletePrefix(ctx, replayPrefix+id+"/")
+		deleted += n
+		if err != nil {
+			return deleted, fmt.Errorf("project %s: %w", id, err)
+		}
+		j.logger.Info("deleted replay objects of a deleted project", "project_id", id, "deleted", n)
+		if err := j.orphans.ForgetReplayOrphan(ctx, id); err != nil {
+			return deleted, err
 		}
 	}
 	return deleted, nil

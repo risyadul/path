@@ -57,7 +57,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	store := postgresStore{db: db}
 	objects := s3.New(cfg.s3, objectStoreConns)
 	defer objects.Close()
-	retention := &replayRetention{logger: logger, projects: store.ReplayRetentions, objects: objects, now: time.Now}
+	retention := &replayRetention{logger: logger, projects: store.ReplayRetentions, objects: objects, orphans: store, now: time.Now}
 	go retention.run(ctx)
 	if cfg.insecureCookies {
 		logger.Warn("session cookies are sent without the Secure attribute; use only for localhost development")

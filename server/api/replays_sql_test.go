@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -97,7 +98,7 @@ func TestReplayRetentionSweep(t *testing.T) {
 	add(testProjectID, "2026/11/29", false)
 	add(otherProject, "2026/11/27", true)
 	add(otherProject, "2026/11/28", false)
-	// Objects of a project Postgres no longer knows are left alone.
+	// Objects of a project Postgres no longer knows wait out the grace period.
 	add(viewerProject, "2020/01/01", false)
 	store.PutObject("replay/"+testProjectID+"/notes.txt", s3test.Object{Body: []byte("x")})
 	keep = append(keep, "replay/"+testProjectID+"/notes.txt")
@@ -108,6 +109,7 @@ func TestReplayRetentionSweep(t *testing.T) {
 			return map[string]int{testProjectID: 30, otherProject: 1}, nil
 		},
 		objects: s3.New(store.Config(), 2),
+		orphans: &fakeOrphans{},
 		now:     func() time.Time { return time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC) },
 	}
 	deleted, err := job.sweep(context.Background())
@@ -120,5 +122,119 @@ func TestReplayRetentionSweep(t *testing.T) {
 	slices.Sort(keep)
 	if got := store.Keys(); !slices.Equal(got, keep) {
 		t.Fatalf("kept %v\nwant %v", got, keep)
+	}
+}
+
+// fakeOrphans keeps first-seen times like the replay_orphan_projects table.
+type fakeOrphans struct {
+	seen map[string]time.Time
+}
+
+func (f *fakeOrphans) ReplayOrphans(_ context.Context, ids []string, now time.Time) (map[string]time.Time, error) {
+	next := map[string]time.Time{}
+	for _, id := range ids {
+		if first, ok := f.seen[id]; ok {
+			next[id] = first
+		} else {
+			next[id] = now
+		}
+	}
+	f.seen = next
+	return maps.Clone(next), nil
+}
+
+func (f *fakeOrphans) ForgetReplayOrphan(_ context.Context, id string) error {
+	delete(f.seen, id)
+	return nil
+}
+
+// Replay objects of a deleted project go after a 7-day grace; other
+// prefixes and objects outside replay/ are never touched.
+func TestReplayRetentionDeletesOrphanedProjects(t *testing.T) {
+	store := s3test.New(t)
+	deleted := "3c6f8e2a-5b1d-4f7a-9e2c-1a2b3c4d5e6f"
+	orphanKeys := []string{
+		"replay/" + deleted + "/2026/11/20/" + testSessionID + "/00000000.pb.gz",
+		"replay/" + deleted + "/2026/11/28/" + testSessionID + "/00000001.pb.gz",
+	}
+	keep := []string{
+		"replay/" + testProjectID + "/2026/11/28/" + testSessionID + "/00000000.pb.gz",
+		"replay/not-a-project/2026/11/28/x.pb.gz",
+		"healthcheck/probe",
+		"other/" + deleted + "/file",
+	}
+	for _, key := range append(append([]string{}, orphanKeys...), keep...) {
+		store.PutObject(key, s3test.Object{Body: []byte("x")})
+	}
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	orphans := &fakeOrphans{}
+	job := &replayRetention{
+		logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		projects: func(context.Context) (map[string]int, error) {
+			return map[string]int{testProjectID: 30}, nil
+		},
+		objects: s3.New(store.Config(), 2),
+		orphans: orphans,
+		now:     func() time.Time { return now },
+	}
+	sweep := func(at time.Time) int {
+		t.Helper()
+		now = at
+		n, err := job.sweep(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := sweep(now); n != 0 || !orphans.seen[deleted].Equal(now) {
+		t.Fatalf("first sweep deleted %d, seen %v", n, orphans.seen)
+	}
+	start := now
+	if n := sweep(start.Add(orphanGrace - time.Minute)); n != 0 {
+		t.Fatalf("deleted %d keys inside the grace period", n)
+	}
+	if n := sweep(start.Add(orphanGrace)); n != len(orphanKeys) {
+		t.Fatalf("deleted %d keys after the grace period", n)
+	}
+	slices.Sort(keep)
+	if got := store.Keys(); !slices.Equal(got, keep) {
+		t.Fatalf("kept %v\nwant %v", got, keep)
+	}
+	if _, tracked := orphans.seen[deleted]; tracked {
+		t.Fatal("a cleaned-up orphan is still tracked")
+	}
+}
+
+// A project that reappears (for example restored from a backup) stops the clock.
+func TestReplayRetentionForgetsProjectsThatReturn(t *testing.T) {
+	store := s3test.New(t)
+	project := "3c6f8e2a-5b1d-4f7a-9e2c-1a2b3c4d5e6f"
+	key := "replay/" + project + "/2026/11/28/" + testSessionID + "/00000000.pb.gz"
+	store.PutObject(key, s3test.Object{Body: []byte("x")})
+	known := map[string]int{}
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	orphans := &fakeOrphans{}
+	job := &replayRetention{
+		logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
+		projects: func(context.Context) (map[string]int, error) { return maps.Clone(known), nil },
+		objects:  s3.New(store.Config(), 2),
+		orphans:  orphans,
+		now:      func() time.Time { return now },
+	}
+	if _, err := job.sweep(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	known[project] = 365
+	now = now.Add(orphanGrace / 2)
+	if _, err := job.sweep(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	delete(known, project)
+	now = now.Add(orphanGrace/2 + time.Hour)
+	if _, err := job.sweep(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := store.Object(key); !ok {
+		t.Fatal("objects were deleted although the project was orphaned for less than the grace period in a row")
 	}
 }
