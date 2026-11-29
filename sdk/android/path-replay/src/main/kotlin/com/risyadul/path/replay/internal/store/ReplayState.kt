@@ -8,7 +8,8 @@ import java.io.IOException
  * Small persisted replay state in `noBackupFilesDir/path-replay`: replay consent (separate from
  * analytics consent, default off), the next chunk index of the current session, so chunk indexes
  * stay idempotent across process restarts, and the last over-budget verdict per app build.
- * Replay background thread only.
+ * Writes report failure (a full or broken disk) instead of throwing, so a disk error never trips
+ * the SDK-wide kill switch. Replay background thread only.
  */
 @WorkerThread
 internal class ReplayState(
@@ -16,8 +17,11 @@ internal class ReplayState(
 ) {
     fun isOptedIn(): Boolean = read(CONSENT) == "1"
 
-    fun setOptedIn(value: Boolean) {
-        write(CONSENT, if (value) "1" else "0")
+    /** Returns false when the value could not be stored; a failed opt-out still deletes the old consent. */
+    fun setOptedIn(value: Boolean): Boolean {
+        val isStored = write(CONSENT, if (value) "1" else "0")
+        if (!isStored && !value) File(directory, CONSENT).delete()
+        return isStored
     }
 
     /** The next chunk index for [sessionId]: 0 for a session never seen here. */
@@ -31,9 +35,7 @@ internal class ReplayState(
     fun saveNextChunkIndex(
         sessionId: String,
         next: Long,
-    ) {
-        write(SESSION, "$sessionId $next")
-    }
+    ): Boolean = write(SESSION, "$sessionId $next")
 
     /** The reason replay was found too costly for [appBuild], if that happened in the last 7 days. */
     @Suppress("ReturnCount") // Each malformed or stale field is its own early exit.
@@ -52,9 +54,7 @@ internal class ReplayState(
         appBuild: String,
         reason: String,
         nowMillis: Long,
-    ) {
-        write(BUDGET, "$appBuild\n$nowMillis\n$reason")
-    }
+    ): Boolean = write(BUDGET, "$appBuild\n$nowMillis\n$reason")
 
     private fun read(name: String): String? {
         val file = File(directory, name)
@@ -65,17 +65,23 @@ internal class ReplayState(
         }
     }
 
+    @Suppress("SwallowedException") // The caller handles the failure locally; it carries no detail it needs.
     private fun write(
         name: String,
         value: String,
-    ) {
-        if (!directory.isDirectory && !directory.mkdirs()) throw IOException("Cannot create replay state")
+    ): Boolean {
+        if (!directory.isDirectory && !directory.mkdirs()) return false
         val temp = File(directory, "$name.tmp")
-        temp.writeText(value)
-        if (!temp.renameTo(File(directory, name))) {
-            temp.delete()
-            throw IOException("Cannot store replay state")
-        }
+        val isWritten =
+            try {
+                temp.writeText(value)
+                true
+            } catch (_: IOException) {
+                false
+            }
+        if (isWritten && temp.renameTo(File(directory, name))) return true
+        temp.delete()
+        return false
     }
 
     private companion object {

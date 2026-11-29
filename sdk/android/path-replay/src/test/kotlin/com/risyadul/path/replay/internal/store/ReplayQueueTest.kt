@@ -83,6 +83,25 @@ class ReplayQueueTest {
         assertEquals(0L, reloaded.nextChunkIndex("s-2"))
     }
 
+    @Test
+    fun `replay state write failures are reported, not thrown`() {
+        val blocked = folder.newFile("not-a-directory")
+        val state = ReplayState(blocked)
+        assertFalse(state.setOptedIn(true))
+        assertFalse(state.saveNextChunkIndex("s-1", 1))
+        assertFalse(state.isOptedIn())
+    }
+
+    @Test
+    fun `a failed opt-out write still removes the stored consent`() {
+        val dir = folder.newFolder()
+        val state = ReplayState(dir)
+        assertTrue(state.setOptedIn(true))
+        assertTrue(File(dir, "consent.tmp").mkdir())
+        assertFalse(state.setOptedIn(false))
+        assertFalse(ReplayState(dir).isOptedIn())
+    }
+
     private companion object {
         const val DAY_MILLIS = 24L * 60 * 60 * 1000
     }

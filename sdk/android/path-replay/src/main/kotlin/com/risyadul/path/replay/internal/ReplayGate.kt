@@ -17,7 +17,10 @@ internal object Sampling {
     private const val TWO_POW_64 = 18446744073709551616.0
 
     fun fraction(sessionId: String): Double {
-        val digest = MessageDigest.getInstance("SHA-256").digest(sessionId.lowercase(Locale.ROOT).toByteArray(Charsets.UTF_8))
+        val digest =
+            MessageDigest
+                .getInstance("SHA-256")
+                .digest(sessionId.lowercase(Locale.ROOT).toByteArray(Charsets.UTF_8))
         var value = 0L
         for (i in 0 until BYTES) value = (value shl BITS) or (digest[i].toLong() and BYTE_MASK)
         val unsigned = if (value >= 0) value.toDouble() else value.toDouble() + TWO_POW_64
@@ -47,6 +50,7 @@ internal class GateInputs(
     val networkType: String,
     val isForeground: Boolean,
     val isOverBudget: Boolean,
+    val isSessionDisabled: Boolean,
     val hasSession: Boolean,
 )
 
@@ -83,23 +87,33 @@ internal object ReplayGate {
 
     fun evaluate(inputs: GateInputs): GateVerdict {
         val config = inputs.config
-        val reason =
-            when {
-                !inputs.isSupported -> "unsupported_api"
-                inputs.isKilled || config.killSwitch -> "killed"
-                !inputs.isOptedIn -> "no_replay_consent"
-                !inputs.isRecording -> "not_recording"
-                !config.isEnabled -> "disabled_by_config"
-                !inputs.hasSession -> "no_session"
-                !inputs.isSampled -> "not_sampled"
-                inputs.isOverBudget -> "over_budget"
-                !isNetworkAllowed(config, inputs.networkType) -> "network"
-                !inputs.isForeground -> "background"
-                else -> null
-            }
+        val reason = appReason(inputs) ?: sessionReason(inputs)
         val quality = if (isUnmetered(inputs.networkType)) config.qualityWifi else config.qualityCellular
         return GateVerdict(reason == null, quality, reason)
     }
+
+    /** Device, consent and remote-config rules. */
+    private fun appReason(inputs: GateInputs): String? =
+        when {
+            !inputs.isSupported -> "unsupported_api"
+            inputs.isKilled || inputs.config.killSwitch -> "killed"
+            !inputs.isOptedIn -> "no_replay_consent"
+            !inputs.isRecording -> "not_recording"
+            !inputs.config.isEnabled -> "disabled_by_config"
+            else -> null
+        }
+
+    /** Per-session and runtime rules. */
+    private fun sessionReason(inputs: GateInputs): String? =
+        when {
+            !inputs.hasSession -> "no_session"
+            !inputs.isSampled -> "not_sampled"
+            inputs.isOverBudget -> "over_budget"
+            inputs.isSessionDisabled -> "disk_error"
+            !isNetworkAllowed(inputs.config, inputs.networkType) -> "network"
+            !inputs.isForeground -> "background"
+            else -> null
+        }
 
     private fun isUnmetered(networkType: String): Boolean = networkType == WIFI || networkType == ETHERNET
 

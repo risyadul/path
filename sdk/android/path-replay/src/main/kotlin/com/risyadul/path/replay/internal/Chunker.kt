@@ -1,6 +1,7 @@
 package com.risyadul.path.replay.internal
 
 import androidx.annotation.WorkerThread
+import com.risyadul.path.internal.PathLog
 import com.risyadul.path.replay.internal.store.ReplayQueue
 import com.risyadul.path.replay.internal.store.ReplayState
 import com.risyadul.path.replay.internal.wire.ChunkHeader
@@ -8,6 +9,7 @@ import com.risyadul.path.replay.internal.wire.ReplayContextInfo
 import com.risyadul.path.replay.internal.wire.ReplayEncoder
 import com.risyadul.path.replay.internal.wire.ReplayRecord
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.util.zip.GZIPOutputStream
 
 /** The analytics identity a chunk belongs to. */
@@ -22,7 +24,7 @@ internal class ReplaySession(
  * gzip size, since WebP frames do not compress further), after [maxAgeMillis], on app background
  * and on session change. Each chunk starts with the current viewport. chunk_index starts at 0 per
  * session, increases by one per chunk and is persisted, so a resent chunk replaces itself.
- * Replay background thread only.
+ * A disk error drops the chunk and calls [onDiskError] (never throws). Replay background thread only.
  */
 @Suppress("LongParameterList") // Collaborators injected for tests.
 @WorkerThread
@@ -34,6 +36,7 @@ internal class Chunker(
     private val onChunkStored: () -> Unit,
     private val targetBytes: Int = TARGET_BYTES,
     private val maxAgeMillis: Long = MAX_AGE_MILLIS,
+    private val onDiskError: () -> Unit = {},
 ) {
     private val records = ArrayList<ReplayRecord>()
     private var estimatedBytes = 0
@@ -109,15 +112,35 @@ internal class Chunker(
         val encoded = ReplayEncoder.encodeChunk(header, records)
         discard()
         nextIndex++
-        state.saveNextChunkIndex(current.sessionId, nextIndex)
+        if (state.saveNextChunkIndex(current.sessionId, nextIndex)) {
+            store(encoded)
+        } else {
+            // Without a stored index a later process could reuse it and replace this chunk.
+            failOnDisk("chunk index")
+        }
+    }
+
+    private fun store(encoded: ByteArray) {
         if (encoded.size > MAX_RAW_BYTES) {
             stats.chunksDropped.incrementAndGet()
             return
         }
-        val dropped = queue.enqueue(gzip(encoded))
+        val dropped =
+            try {
+                queue.enqueue(gzip(encoded))
+            } catch (failure: IOException) {
+                failOnDisk(failure.message ?: "chunk")
+                return
+            }
         stats.chunksWritten.incrementAndGet()
         if (dropped > 0) stats.chunksDropped.addAndGet(dropped.toLong())
         onChunkStored()
+    }
+
+    private fun failOnDisk(what: String) {
+        stats.chunksDropped.incrementAndGet()
+        PathLog.debug("Replay chunk dropped, cannot write $what")
+        onDiskError()
     }
 
     private fun open(first: ReplayRecord) {

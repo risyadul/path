@@ -270,6 +270,25 @@ class ReplayControllerTest {
     }
 
     @Test
+    fun `a disk error turns replay off for the session without tripping the kill switch`() {
+        // A file where the queue directory belongs: every chunk write fails.
+        assertTrue(File(dir, ReplayController.QUEUE_DIR).createNewFile())
+        val controller = active()
+        controller.onForeground(false)
+        idle()
+        controller.onForeground(true)
+        idle()
+        assertFalse(com.risyadul.path.internal.KillSwitch.isTripped)
+        assertFalse(controller.isActive)
+        assertEquals("disk_error", controller.stats.disabledReason)
+        assertTrue(controller.stats.chunksDropped.get() > 0)
+
+        controller.bridgeListener.onEvent(event(session = "s-2", at = 5_000L))
+        idle()
+        assertTrue(controller.isActive)
+    }
+
+    @Test
     fun `masking rule fallbacks are counted when config is applied`() {
         val controller = controller()
         val unknownRule = "\"masking_rules\":[{\"match\":{\"x\":\"y\"},\"action\":\"mask\"}]"

@@ -88,7 +88,7 @@ internal class ReplayController(
     val queue = ReplayQueue(File(directory, QUEUE_DIR))
     private val processor = FrameProcessor()
     private val uploader = ReplayUploader(queue, transport, { host.target }, stats, clock)
-    private val chunker = Chunker(queue, state, { host.context }, stats, ::requestUpload)
+    private val chunker = Chunker(queue, state, { host.context }, stats, ::requestUpload, onDiskError = ::onDiskError)
     private val touches = ConcurrentLinkedQueue<ReplayRecord.Touch>()
     private val touchCount = AtomicInteger()
     private val uploadQueued = AtomicBoolean()
@@ -103,6 +103,9 @@ internal class ReplayController(
 
     /** Replay cost too much on this device: off for the process (and on disk for this build, 7 days). */
     private var isOverBudget = false
+
+    /** A session whose replay hit a disk error (full or broken storage); off until the next session. */
+    private var diskErrorSessionId: String? = null
     private var lastWasSecure = false
     private var wasUploadAllowed = false
     private val tick = Runnable { guarded(::onTick) }
@@ -241,6 +244,7 @@ internal class ReplayController(
             chunker.endSession()
             processor.resetDedup()
             lastWasSecure = false
+            diskErrorSessionId = null
             isSampled = Sampling.isSampled(next.sessionId, config.sampleRate)
         }
         session = next
@@ -274,6 +278,15 @@ internal class ReplayController(
         reevaluate()
     }
 
+    /** Chunker callback (replay thread): drop what is pending and stop until the next session. */
+    private fun onDiskError() {
+        diskErrorSessionId = session?.sessionId ?: chunker.currentSessionId
+        chunker.discard()
+        stats.disabledReason = REASON_DISK_ERROR
+        // The chunker may be closing inside reevaluate(); re-check once it has returned.
+        post(::reevaluate)
+    }
+
     private fun onSelfDisabled(reason: String) {
         post {
             isOverBudget = true
@@ -300,6 +313,7 @@ internal class ReplayController(
                     networkType = host.networkType,
                     isForeground = isForeground,
                     isOverBudget = isOverBudget,
+                    isSessionDisabled = current != null && current.sessionId == diskErrorSessionId,
                     hasSession = current != null,
                 ),
             )
@@ -354,6 +368,7 @@ internal class ReplayController(
         private const val IDLE_TICK_MILLIS = 5_000L
         private const val MILLIS_PER_SECOND = 1_000L
         private const val SCREEN_TYPE = "screen"
+        private const val REASON_DISK_ERROR = "disk_error"
         private val EMPTY = ByteArray(0)
 
         /** Runs upload work on a single background thread. */

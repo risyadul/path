@@ -26,6 +26,7 @@ class ReplayGateTest {
         networkType: String = "wifi",
         isForeground: Boolean = true,
         isOverBudget: Boolean = false,
+        isSessionDisabled: Boolean = false,
         hasSession: Boolean = true,
         isSupported: Boolean = true,
     ) = GateInputs(
@@ -38,6 +39,7 @@ class ReplayGateTest {
         networkType,
         isForeground,
         isOverBudget,
+        isSessionDisabled,
         hasSession,
     )
 
@@ -62,6 +64,7 @@ class ReplayGateTest {
                 "network" to inputs(networkType = "cellular"),
                 "background" to inputs(isForeground = false),
                 "over_budget" to inputs(isOverBudget = true),
+                "disk_error" to inputs(isSessionDisabled = true),
                 "no_session" to inputs(hasSession = false),
                 "unsupported_api" to inputs(isSupported = false),
             )
