@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -237,6 +239,45 @@ func TestPatternSkipsOversizedInput(t *testing.T) {
 	}
 	if pattern.MatchString("/" + strings.Repeat("a", maxPatternInputBytes)) {
 		t.Fatal("expected input over the pattern cap to fail closed")
+	}
+}
+
+// regexp2 v1.11.0 computed match deadlines from a clock that stopped ticking
+// about a second after the last match. The first ticks after an idle period
+// jumped it forward, so matches already in progress timed out and valid
+// input was reported as no match. Under load that dropped valid events.
+func TestPatternMatchAfterIdleClock(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits for the regexp2 timeout clock to stop")
+	}
+	pattern, err := compilePattern(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-7[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}(?![\s\S])`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const input = "01a224ca-6051-714f-97af-566df8eef827"
+	if !pattern.MatchString(input) {
+		t.Fatal("expected a UUIDv7 to match")
+	}
+	// The clock runs until the last deadline (timeout plus one tick) plus one
+	// second, and notices on its next 100 ms tick.
+	time.Sleep(patternMatchTimeout + 1500*time.Millisecond)
+
+	var matches, misses atomic.Int64
+	var workers sync.WaitGroup
+	stop := time.Now().Add(300 * time.Millisecond)
+	for range 256 {
+		workers.Go(func() {
+			for time.Now().Before(stop) {
+				matches.Add(1)
+				if !pattern.MatchString(input) {
+					misses.Add(1)
+				}
+			}
+		})
+	}
+	workers.Wait()
+	if misses.Load() != 0 {
+		t.Fatalf("%d of %d matches of a valid UUIDv7 failed after the clock restarted", misses.Load(), matches.Load())
 	}
 }
 
