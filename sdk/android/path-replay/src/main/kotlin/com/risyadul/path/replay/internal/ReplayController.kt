@@ -100,7 +100,9 @@ internal class ReplayController(
     private var isForeground = false
     private var session: ReplaySession? = null
     private var isSampled = false
-    private var disabledSessionId: String? = null
+
+    /** Replay cost too much on this device: off for the process (and on disk for this build, 7 days). */
+    private var isOverBudget = false
     private var lastWasSecure = false
     private var wasUploadAllowed = false
     private val tick = Runnable { guarded(::onTick) }
@@ -126,6 +128,11 @@ internal class ReplayController(
             pendingConsent?.let(state::setOptedIn)
             pendingConsent = null
             isBooted = true
+            state.budgetVerdict(host.context.appBuild, clock())?.let { reason ->
+                isOverBudget = true
+                stats.disabledReason = reason
+                PathLog.debug("Replay off for this app build: $reason")
+            }
             initialConfig?.let(::applyConfig)
             reevaluate()
             requestUpload()
@@ -232,10 +239,8 @@ internal class ReplayController(
         val next = ReplaySession(event.sessionId, event.anonymousId, event.userId)
         if (next.sessionId != session?.sessionId) {
             chunker.endSession()
-            protection.reset()
             processor.resetDedup()
             lastWasSecure = false
-            disabledSessionId = null
             isSampled = Sampling.isSampled(next.sessionId, config.sampleRate)
         }
         session = next
@@ -271,10 +276,11 @@ internal class ReplayController(
 
     private fun onSelfDisabled(reason: String) {
         post {
-            disabledSessionId = session?.sessionId
+            isOverBudget = true
             stats.sessionsDisabled.incrementAndGet()
             stats.disabledReason = reason
-            PathLog.debug("Replay disabled for this session: $reason")
+            PathLog.debug("Replay disabled for this app build: $reason")
+            state.saveBudgetVerdict(host.context.appBuild, reason, clock())
             reevaluate()
         }
     }
@@ -293,7 +299,7 @@ internal class ReplayController(
                     isSampled = isSampled,
                     networkType = host.networkType,
                     isForeground = isForeground,
-                    isSessionDisabled = current != null && current.sessionId == disabledSessionId,
+                    isOverBudget = isOverBudget,
                     hasSession = current != null,
                 ),
             )

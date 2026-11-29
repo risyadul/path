@@ -50,7 +50,7 @@ class ReplayControllerTest {
         override var isKilled = false
         override var networkType = "wifi"
         override val target: ReplayTarget? = null
-        override val context = ReplayContextInfo("1.0", "1", "Android", "14", "Robo", "path-android", "0.1.0")
+        override var context = ReplayContextInfo("1.0", "1", "Android", "14", "Robo", "path-android", "0.1.0")
     }
 
     private class FakeUploads : UploadRunner {
@@ -71,6 +71,7 @@ class ReplayControllerTest {
     private val host = FakeHost()
     private val dir: File by lazy { folder.newFolder("path-replay") }
     private var uptime = 100_000L
+    private var now = 1_700_000_000_000L
 
     private fun controller() =
         ReplayController(
@@ -79,6 +80,7 @@ class ReplayControllerTest {
             handler = Handler(Looper.getMainLooper()),
             uploads = FakeUploads(),
             transport = { _, _, _ -> ReplayResponse(500, null) },
+            clock = { now },
             uptime = { uptime },
         )
 
@@ -203,13 +205,8 @@ class ReplayControllerTest {
     }
 
     @Test
-    fun `a new session restarts chunk indexes and re-enables a self-disabled replay`() {
+    fun `a new session restarts chunk indexes`() {
         val controller = active()
-        repeat(3) { controller.protection.onCaptureOverBudget() }
-        idle()
-        assertFalse(controller.isActive)
-        assertEquals("capture_budget", controller.stats.disabledReason)
-
         controller.bridgeListener.onEvent(event(session = "s-2", at = 5_000L))
         idle()
         assertTrue(controller.isActive)
@@ -218,6 +215,58 @@ class ReplayControllerTest {
         val chunk = chunks(controller).last()
         assertEquals("s-2", chunk.string(2))
         assertEquals(0L, chunk.varint(5))
+    }
+
+    @Test
+    fun `an over-budget verdict lasts for the process and later sessions pay no strikes`() {
+        val controller = active()
+        repeat(3) { controller.protection.onCaptureOverBudget() }
+        idle()
+        assertFalse(controller.isActive)
+        assertEquals("capture_budget", controller.stats.disabledReason)
+
+        controller.bridgeListener.onEvent(event(session = "s-2", at = 5_000L))
+        idle()
+        assertFalse(controller.isActive)
+        assertTrue(controller.protection.isDisabled)
+    }
+
+    private fun restarted(): ReplayController {
+        val controller = controller()
+        controller.start(CONFIG)
+        controller.onForeground(true)
+        controller.bridgeListener.onEvent(event(session = "s-9"))
+        idle()
+        return controller
+    }
+
+    @Test
+    fun `an over-budget verdict persists for this app build for seven days`() {
+        val first = active()
+        repeat(3) { first.protection.onRollingBudgetExceeded() }
+        idle()
+        assertFalse(first.isActive)
+
+        val sameBuild = restarted()
+        assertFalse(sameBuild.isActive)
+        assertEquals("rolling_budget", sameBuild.stats.disabledReason)
+
+        now += 6L * DAY_MILLIS
+        assertFalse(restarted().isActive)
+
+        now += 2L * DAY_MILLIS
+        assertTrue(restarted().isActive)
+    }
+
+    @Test
+    fun `a new app build gets a fresh budget verdict`() {
+        val first = active()
+        repeat(3) { first.protection.onCaptureJank() }
+        idle()
+        assertFalse(first.isActive)
+
+        host.context = ReplayContextInfo("1.1", "2", "Android", "14", "Robo", "path-android", "0.1.0")
+        assertTrue(restarted().isActive)
     }
 
     @Test
@@ -375,6 +424,7 @@ class ReplayControllerTest {
     }
 
     private companion object {
+        const val DAY_MILLIS = 24L * 60 * 60 * 1000
         const val CONFIG =
             """{"kill_switch":false,"blocked_app_versions":[],"replay":{"enabled":true,"sample_rate":1,"max_fps":1,""" +
                 """"quality_wifi":"medium","quality_cellular":"low","cellular_allowed":false},"masking_rules":[]}"""

@@ -122,9 +122,10 @@ internal class CaptureGate {
 }
 
 /**
- * Turns replay off for the rest of the session when it costs too much: [STRIKES] captures over
+ * Turns replay off for the rest of the process when it costs too much: [STRIKES] captures over
  * the per-capture budget, [STRIKES] times the shared rolling budget was exceeded after a capture,
- * or [STRIKES] janky frames overlapping a capture. Thread-safe.
+ * or [STRIKES] janky frames overlapping a capture. The controller also persists the verdict for
+ * the app build, so later sessions and processes never pay the strikes again. Thread-safe.
  */
 internal class SelfProtection(
     private val onDisabled: (reason: String) -> Unit,
@@ -141,13 +142,6 @@ internal class SelfProtection(
     fun onRollingBudgetExceeded() = strike(rolling, REASON_ROLLING_BUDGET)
 
     fun onCaptureJank() = strike(jank, REASON_JANK)
-
-    fun reset() {
-        overBudget.set(0)
-        rolling.set(0)
-        jank.set(0)
-        disabled.set(false)
-    }
 
     private fun strike(
         counter: AtomicInteger,

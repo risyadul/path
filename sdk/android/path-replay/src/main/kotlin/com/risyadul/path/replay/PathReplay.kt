@@ -30,13 +30,16 @@ import com.risyadul.path.autocapture.R as AutocaptureR
  * for dialog windows and touches). Replay records only when all of these hold: the user gave
  * replay consent ([optIn], separate from analytics consent, default off, persisted), analytics is
  * recording, remote config enables replay and samples this session, the network rule allows it
- * (Wi-Fi unless cellular is allowed) and the kill switch is off. API 23–25 never record.
+ * (Wi-Fi unless cellular is allowed) and the kill switch is off. Replay needs API 34+: before
+ * that PixelCopy reads the pixels back on the calling (main) thread, so [install] does nothing on
+ * API 23–33 and [stats] reports `unsupported_api`.
  *
  * Main-thread cost: draw listeners only bump a counter; a capture runs only when the window
  * changed and the main thread is idle, at most `max_fps` times a second, skips when the last frame
  * was slow or the SDK's 2% main-thread budget is spent, walks the view tree once within 4 ms
  * (aborting and skipping past it) and leaves pixel copy, masking, encoding, storage and upload to
- * background threads. Replay turns itself off for the session if it costs more than that.
+ * background threads. Replay turns itself off if it costs more than that, and stays off for this
+ * app version for 7 days so later sessions do not pay for the same verdict again.
  *
  * Text, inputs, images, WebViews, video surfaces and Compose roots are masked on the device by
  * default. Use `View.pathUnmask()` to show safe content and `View.pathMask()` to hide more.
@@ -48,12 +51,19 @@ public object PathReplay {
     @Volatile
     private var pendingConsent: Boolean? = null
 
+    @Volatile
+    private var isUnsupportedApi = false
+
     /** Starts replay once per process; later calls are ignored. Main thread, a few allocations. */
     @JvmStatic
     @MainThread
     public fun install(application: Application) {
         KillSwitch.guard {
-            if (controller != null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+            if (controller != null) return
+            if (Build.VERSION.SDK_INT < MIN_API) {
+                isUnsupportedApi = true
+                return
+            }
             val thread = HandlerThread(THREAD_NAME, Process.THREAD_PRIORITY_BACKGROUND).apply { start() }
             val handler = Handler(thread.looper)
             val uploads =
@@ -109,7 +119,8 @@ public object PathReplay {
 
     /** Diagnostic counters (frames, skips, chunks, self-disable reason) for benchmarks and tests. */
     @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
-    public fun stats(): Map<String, Long> = controller?.stats?.snapshot().orEmpty()
+    public fun stats(): Map<String, Long> =
+        controller?.stats?.snapshot() ?: if (isUnsupportedApi) mapOf(UNSUPPORTED_API to 1L) else emptyMap()
 
     /** Main-thread nanoseconds of recent captures. Main thread only. */
     @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
@@ -122,6 +133,9 @@ public object PathReplay {
         }
     }
 
+    /** PixelCopy.request(Window) is asynchronous from API 34; before it, readback blocks the main thread. */
+    private const val MIN_API = Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+    private const val UNSUPPORTED_API = "unsupported_api"
     private const val THREAD_NAME = "path-replay"
     private const val UPLOAD_THREAD_NAME = "path-replay-upload"
     private const val DIRECTORY = "path-replay"

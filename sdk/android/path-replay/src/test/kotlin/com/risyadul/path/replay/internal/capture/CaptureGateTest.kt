@@ -113,8 +113,5 @@ class CaptureGateTest {
         protection.onCaptureJank()
         protection.onCaptureJank()
         assertEquals(listOf(SelfProtection.REASON_CAPTURE_BUDGET), reasons)
-
-        protection.reset()
-        assertFalse(protection.isDisabled)
     }
 }

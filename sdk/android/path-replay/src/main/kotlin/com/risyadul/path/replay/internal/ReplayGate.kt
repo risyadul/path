@@ -45,7 +45,7 @@ internal class GateInputs(
     val isSampled: Boolean,
     val networkType: String,
     val isForeground: Boolean,
-    val isSessionDisabled: Boolean,
+    val isOverBudget: Boolean,
     val hasSession: Boolean,
 )
 
@@ -82,7 +82,7 @@ internal object ReplayGate {
                 !config.isEnabled -> "disabled_by_config"
                 !inputs.hasSession -> "no_session"
                 !inputs.isSampled -> "not_sampled"
-                inputs.isSessionDisabled -> "self_disabled"
+                inputs.isOverBudget -> "over_budget"
                 !isNetworkAllowed(config, inputs.networkType) -> "network"
                 !inputs.isForeground -> "background"
                 else -> null

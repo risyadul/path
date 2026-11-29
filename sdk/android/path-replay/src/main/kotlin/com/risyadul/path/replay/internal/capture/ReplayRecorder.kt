@@ -38,7 +38,8 @@ internal fun interface PixelCopier {
     ): Boolean
 }
 
-@RequiresApi(Build.VERSION_CODES.O)
+/** API 34+ only: earlier releases copy the surface synchronously on the calling thread. */
+@RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
 internal class PlatformPixelCopier(
     private val handler: Handler,
 ) : PixelCopier {
@@ -66,7 +67,7 @@ internal class PlatformPixelCopier(
  * FLAG_SECURE windows are dropped so a PIN pad cannot be rebuilt from the trail.
  */
 @MainThread
-@RequiresApi(Build.VERSION_CODES.O)
+@RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
 @Suppress("TooManyFunctions", "LongParameterList")
 internal class ReplayRecorder(
     private val controller: ReplayController,

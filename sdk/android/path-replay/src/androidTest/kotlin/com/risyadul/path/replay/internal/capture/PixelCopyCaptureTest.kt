@@ -13,6 +13,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import com.risyadul.path.internal.capture.ReplayBridge
 import com.risyadul.path.replay.R
@@ -60,6 +61,7 @@ class ReplayTestActivity : Activity() {
  * Runs one real capture on a device: idle-time mask walk + PixelCopy on the main thread, then
  * masking and WebP encoding on the replay thread. Reports the main-thread time of each capture.
  */
+@SdkSuppress(minSdkVersion = 34) // Replay runs on API 34+ only.
 @RunWith(AndroidJUnit4::class)
 class PixelCopyCaptureTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()

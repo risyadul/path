@@ -6,8 +6,9 @@ import java.io.IOException
 
 /**
  * Small persisted replay state in `noBackupFilesDir/path-replay`: replay consent (separate from
- * analytics consent, default off) and the next chunk index of the current session, so chunk
- * indexes stay idempotent across process restarts. Replay background thread only.
+ * analytics consent, default off), the next chunk index of the current session, so chunk indexes
+ * stay idempotent across process restarts, and the last over-budget verdict per app build.
+ * Replay background thread only.
  */
 @WorkerThread
 internal class ReplayState(
@@ -32,6 +33,27 @@ internal class ReplayState(
         next: Long,
     ) {
         write(SESSION, "$sessionId $next")
+    }
+
+    /** The reason replay was found too costly for [appBuild], if that happened in the last 7 days. */
+    @Suppress("ReturnCount") // Each malformed or stale field is its own early exit.
+    fun budgetVerdict(
+        appBuild: String,
+        nowMillis: Long,
+    ): String? {
+        val parts = read(BUDGET)?.split('\n') ?: return null
+        if (parts.size != VERDICT_FIELDS || parts[0] != appBuild) return null
+        val at = parts[1].toLongOrNull() ?: return null
+        if (nowMillis < at || nowMillis - at >= VERDICT_TTL_MILLIS) return null
+        return parts[2].ifEmpty { null }
+    }
+
+    fun saveBudgetVerdict(
+        appBuild: String,
+        reason: String,
+        nowMillis: Long,
+    ) {
+        write(BUDGET, "$appBuild\n$nowMillis\n$reason")
     }
 
     private fun read(name: String): String? {
@@ -59,5 +81,8 @@ internal class ReplayState(
     private companion object {
         const val CONSENT = "consent"
         const val SESSION = "session"
+        const val BUDGET = "budget_verdict"
+        const val VERDICT_FIELDS = 3
+        const val VERDICT_TTL_MILLIS = 7L * 24 * 60 * 60 * 1000
     }
 }
