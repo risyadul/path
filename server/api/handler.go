@@ -22,6 +22,7 @@ type api struct {
 	heatmaps      heatmapStore
 	// objects reads replay chunks; nil when object storage is not configured.
 	objects      objectReader
+	parity       parityStore
 	passwords    *passwordChecker
 	limiter      *loginLimiter
 	cookie       cookieConfig
@@ -69,6 +70,7 @@ func newHandler(a *api) http.Handler {
 	mux.HandleFunc("GET "+project+"/replays/{sessionId}/chunks/{chunkIndex}", a.requireMember(a.replayChunk))
 	mux.HandleFunc("GET "+project+"/heatmaps/screens", a.requireMember(a.heatmapScreens))
 	mux.HandleFunc("GET "+project+"/heatmaps", a.requireMember(a.heatmap))
+	mux.HandleFunc("GET "+project+"/parity", a.requireMember(a.parityReport))
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeNotFound(w)
 	})

@@ -26,7 +26,8 @@ const (
 	replayMaxReadRows   = 5_000_000
 	replayIndexColumnsQ = `argMax(app_version, chunk_index) AS s_app_version, argMax(os_name, chunk_index) AS s_os_name,
 		argMax(os_version, chunk_index) AS s_os_version, argMax(device_model, chunk_index) AS s_device_model,
-		argMax(sdk_name, chunk_index) AS s_sdk_name, argMax(sdk_version, chunk_index) AS s_sdk_version`)
+		argMax(sdk_name, chunk_index) AS s_sdk_name, argMax(sdk_version, chunk_index) AS s_sdk_version`
+)
 
 type clickHouseReplays struct{ client rowReader }
 

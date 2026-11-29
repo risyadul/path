@@ -991,6 +991,43 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Heatmap'
+  /api/v1/projects/{projectId}/parity:
+    get:
+      operationId: getParity
+      summary: Shadow-mode parity against Mixpanel
+      description: |
+        Daily event counts written by the `parity` job (Mixpanel vs Path for the
+        same event names) and the M5 cutover gate. The window is the `days` most
+        recent days ending at the latest day the job has computed. Days are
+        calendar days in the Mixpanel project's timezone.
+
+        An event is within tolerance on a day when `|path − mixpanel| /
+        mixpanel ≤ 0.02`, or when both counts are zero. A day with Mixpanel
+        zero and Path above zero is out of tolerance. The top 50 events by
+        Mixpanel volume over the window are evaluated. `status` is `pass` when
+        every top event is within tolerance on each of the last `days`
+        consecutive days, `fail` when at least one top event is out of
+        tolerance (or has no row) on a day the job computed inside the window,
+        and `insufficient_data` otherwise. `path_only` and `source_only` list
+        names seen on only one side over the window (naming mismatches),
+        largest first, at most 200 each.
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - name: days
+          in: query
+          description: Required consecutive days for the gate and size of the window.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 60
+            default: 14
+      responses:
+        '200':
+          description: Parity rows and gate status.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ParityReport'
         '400':
           $ref: '#/components/responses/InvalidQuery'
         '401':
@@ -2600,3 +2637,169 @@ components:
             record_index: 17
             captured_at: '2026-11-28T09:02:00.000Z'
             chunk_url: /api/v1/projects/22222222-2222-4222-8222-222222222222/replays/019bc460-d001-7000-8000-000000000001/chunks/4
+    ParityStatus:
+      type: string
+      enum: [pass, fail, insufficient_data]
+    ParityDay:
+      type: object
+      required: [day, source_count, path_count, diff_ratio, within]
+      properties:
+        day:
+          type: string
+          format: date
+        source_count:
+          type: integer
+          minimum: 0
+        path_count:
+          type: integer
+          minimum: 0
+        diff_ratio:
+          description: (path − source) / source; null when the source count is zero.
+          type: [number, 'null']
+        within:
+          type: boolean
+    ParityEvent:
+      type: object
+      required: [event, rank, source_total, path_total, max_abs_diff_ratio, days_within, days_evaluated, within_tolerance, daily]
+      properties:
+        event:
+          type: string
+        rank:
+          description: 1 for the event with the most Mixpanel events in the window.
+          type: integer
+          minimum: 1
+        source_total:
+          type: integer
+          minimum: 0
+        path_total:
+          type: integer
+          minimum: 0
+        max_abs_diff_ratio:
+          description: Largest |diff_ratio| over the days with a nonzero Mixpanel count; null when there is none.
+          type: [number, 'null']
+          minimum: 0
+        days_within:
+          type: integer
+          minimum: 0
+        days_evaluated:
+          description: Days in the window with a row for this event.
+          type: integer
+          minimum: 0
+        within_tolerance:
+          description: True when the event has a row for every day of the window and each is within tolerance.
+          type: boolean
+        daily:
+          description: One entry per computed day, oldest first. Days without a row are absent.
+          type: array
+          items:
+            $ref: '#/components/schemas/ParityDay'
+    ParityName:
+      type: object
+      required: [event, count]
+      properties:
+        event:
+          type: string
+        count:
+          type: integer
+          minimum: 0
+    ParityReport:
+      type: object
+      required: [source, status, required_days, days_collected, passing_streak_days, tolerance, top_n, window, last_computed_at, stale, events, path_only, source_only]
+      properties:
+        source:
+          type: string
+          const: mixpanel
+        status:
+          $ref: '#/components/schemas/ParityStatus'
+        required_days:
+          type: integer
+          minimum: 1
+        days_collected:
+          description: Consecutive computed days ending at `window.to`, at most `required_days`.
+          type: integer
+          minimum: 0
+        passing_streak_days:
+          description: Consecutive days ending at `window.to` on which every top event was within tolerance.
+          type: integer
+          minimum: 0
+        tolerance:
+          type: number
+          exclusiveMinimum: 0
+        top_n:
+          type: integer
+          minimum: 1
+        window:
+          description: Inclusive window; null when the job has not written any rows yet.
+          oneOf:
+            - type: 'null'
+            - type: object
+              required: [from, to]
+              properties:
+                from:
+                  type: string
+                  format: date
+                to:
+                  type: string
+                  format: date
+        last_computed_at:
+          type: [string, 'null']
+          format: date-time
+        stale:
+          description: True when the newest row was computed more than 36 hours ago.
+          type: boolean
+        events:
+          description: Top events by Mixpanel volume, rank order.
+          type: array
+          maxItems: 50
+          items:
+            $ref: '#/components/schemas/ParityEvent'
+        path_only:
+          type: array
+          maxItems: 200
+          items:
+            $ref: '#/components/schemas/ParityName'
+        source_only:
+          type: array
+          maxItems: 200
+          items:
+            $ref: '#/components/schemas/ParityName'
+      examples:
+        - source: mixpanel
+          status: insufficient_data
+          required_days: 14
+          days_collected: 2
+          passing_streak_days: 2
+          tolerance: 0.02
+          top_n: 50
+          window: {from: '2026-11-15', to: '2026-11-28'}
+          last_computed_at: '2026-11-29T03:00:04.120Z'
+          stale: false
+          events:
+            - event: Order Created
+              rank: 1
+              source_total: 2010
+              path_total: 2001
+              max_abs_diff_ratio: 0.009
+              days_within: 2
+              days_evaluated: 2
+              within_tolerance: false
+              daily:
+                - {day: '2026-11-27', source_count: 1010, path_count: 1001, diff_ratio: -0.0089, within: true}
+                - {day: '2026-11-28', source_count: 1000, path_count: 1000, diff_ratio: 0, within: true}
+          path_only:
+            - {event: order_created, count: 12}
+          source_only:
+            - {event: Order Placed, count: 40}
+        - source: mixpanel
+          status: insufficient_data
+          required_days: 14
+          days_collected: 0
+          passing_streak_days: 0
+          tolerance: 0.02
+          top_n: 50
+          window: null
+          last_computed_at: null
+          stale: false
+          events: []
+          path_only: []
+          source_only: []

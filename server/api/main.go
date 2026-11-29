@@ -74,6 +74,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		replays:       clickHouseReplays{client: client},
 		heatmaps:      clickHouseHeatmaps{client: client},
 		objects:       objects,
+		parity:        clickHouseParity{client: client},
 		passwords:     passwords,
 		limiter:       newLoginLimiter(time.Now),
 		cookie:        cookieConfig{insecure: cfg.insecureCookies},

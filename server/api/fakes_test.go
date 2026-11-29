@@ -339,6 +339,7 @@ type testServer struct {
 	settings  *fakeSettings
 	replays   *fakeReplays
 	heatmaps  *fakeHeatmaps
+	parity    *fakeParity
 	clock     *fakeClock
 }
 
@@ -361,6 +362,7 @@ func newTestServer(t *testing.T) *testServer {
 	settings := &fakeSettings{saved: map[string]projectSettings{}}
 	replays := &fakeReplays{}
 	heatmaps := &fakeHeatmaps{}
+	parityRows := &fakeParity{}
 	ok := func(context.Context) error { return nil }
 	server := &api{
 		logger:        slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -373,6 +375,7 @@ func newTestServer(t *testing.T) *testServer {
 		settings:      settings,
 		replays:       replays,
 		heatmaps:      heatmaps,
+		parity:        parityRows,
 		passwords:     checker,
 		limiter:       newLoginLimiter(clock.now),
 		cookie:        cookieConfig{},
@@ -381,7 +384,7 @@ func newTestServer(t *testing.T) *testServer {
 		postgres:      ok,
 	}
 	return &testServer{api: server, handler: newHandler(server), auth: auth, events: events, analytics: analytics,
-		reports: reports, defined: defined, settings: settings, replays: replays, heatmaps: heatmaps, clock: clock}
+		reports: reports, defined: defined, settings: settings, replays: replays, heatmaps: heatmaps, parity: parityRows, clock: clock}
 }
 
 type request struct {
