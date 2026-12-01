@@ -17,8 +17,9 @@ import java.util.concurrent.CopyOnWriteArrayList
  *
  * Taps are read from each window's `Window.Callback` after the app has handled the touch. On the
  * main thread a tap costs one walk down the touched branch and up its ancestors (no subtree
- * walks, no `setText` hooks), capped at 0.5 ms and skipped while the SDK's main-thread budget
- * is spent. Selectors, names and JSON are built on Path's background thread.
+ * walks, no `setText` hooks), aiming at 0.5 ms. Taps are never skipped for the SDK's main-thread
+ * budget; they count toward it, so replay backs off instead. Selectors, names and JSON are built on
+ * Path's background thread.
  */
 public object PathAutocapture {
     private val resolvers = CopyOnWriteArrayList<TapTargetResolver>()

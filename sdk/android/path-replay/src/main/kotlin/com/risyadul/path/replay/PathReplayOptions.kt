@@ -29,13 +29,13 @@ public class PathReplayOptions
 
         public companion object {
             /** The release budget for one capture. */
-            public const val DEFAULT_MAX_CAPTURE_MILLIS: Int = 4
+            public const val DEFAULT_MAX_CAPTURE_MILLIS: Int = 8
 
             /** The largest per-capture budget accepted: one frame at 60 Hz. */
             public const val MAX_CAPTURE_MILLIS: Int = 16
 
-            /** The release SDK-wide main-thread allowance: 2% of each second. */
-            public const val DEFAULT_MAIN_THREAD_BUDGET_PERCENT: Int = 2
+            /** The release SDK-wide main-thread allowance: 5% of each second. */
+            public const val DEFAULT_MAIN_THREAD_BUDGET_PERCENT: Int = 5
 
             /** The largest allowance accepted: 10% of each second. */
             public const val MAX_MAIN_THREAD_BUDGET_PERCENT: Int = 10

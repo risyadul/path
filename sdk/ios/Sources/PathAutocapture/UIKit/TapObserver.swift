@@ -44,8 +44,6 @@
     var isEnabled = false
     /// The latest budget report, for tests and diagnostics.
     private(set) var lastReport: MainThreadBudget.Report?
-    /// Taps skipped because the rolling main-thread budget was already used up.
-    private(set) var skippedTaps = 0
     private var starts: [ObjectIdentifier: Start] = [:]
     private var rageTaps = RageTapDetector()
 
@@ -84,10 +82,8 @@
         guard let start = starts.removeValue(forKey: sample.touch), let view = sample.view,
           let interaction = Self.interaction(from: start, to: sample)
         else { return }
-        guard !environment.budget.isRollingBudgetExceeded() else {
-          skippedTaps += 1
-          return
-        }
+        // Never skipped for the rolling budget: taps are rare and cannot be captured again. They
+        // count toward it, so replay, which can skip frames, backs off instead.
         lastReport =
           environment.budget.measure(maxCallNanoseconds: Self.maxCallNanoseconds) {
             record(view: view, sample: sample, interaction: interaction)

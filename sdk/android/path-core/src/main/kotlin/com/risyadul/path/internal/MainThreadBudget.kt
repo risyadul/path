@@ -269,13 +269,16 @@ public class MainThreadBudget internal constructor(
     }
 
     private object Shared {
-        val budget = MainThreadBudget(maxWindowPercent = 2.0)
+        val budget = MainThreadBudget(maxWindowPercent = SHARED_WINDOW_PERCENT)
     }
 
     @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
     public companion object {
         /** The SDK-wide budget. Access and use it only on Android's main thread. */
         public val shared: MainThreadBudget get() = Shared.budget
+
+        /** The SDK-wide allowance: 5% of each second (50 ms), about a quarter of Heap and Contentsquare. */
+        private const val SHARED_WINDOW_PERCENT = 5.0
 
         private const val FULL_PERCENT = 100.0
         private const val WINDOW_NANOS = 1_000_000_000L

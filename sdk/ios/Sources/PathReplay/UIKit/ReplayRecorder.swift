@@ -8,7 +8,7 @@
   /// hands everything else to the pipeline.
   ///
   /// Budget: at most 4 ms of main-thread time per capture, measured with the shared
-  /// `MainThreadBudget` (2% of the trailing second across all Path modules). The draw is
+  /// `MainThreadBudget` (5% of the trailing second across all Path modules). The draw is
   /// skipped, never started, when the measured `drawHierarchy` cost (smoothed, and kept from
   /// earlier launches of this build) would not fit; the hierarchy pass stops early when it would
   /// leave too little time for the draw. One capture over budget is thrown away, never encoded,

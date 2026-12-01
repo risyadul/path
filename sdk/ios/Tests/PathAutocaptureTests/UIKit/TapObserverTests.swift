@@ -126,7 +126,7 @@
       #expect(environment.recorder.commands.isEmpty)
     }
 
-    @Test func tapsAreSkippedNotDegradedWhileTheRollingBudgetIsUsedUp() {
+    @Test func tapsAreStillCapturedWhileTheRollingBudgetIsUsedUp() {
       let observer = TapObserver(environment: environment.make(maxRollingPercent: 0.001))
       observer.isEnabled = true
       let clock = environment.clock
@@ -134,23 +134,11 @@
       _ = observer.environment.budget.measure(maxCallNanoseconds: .max) {
         clock.nanoseconds += 1_000_000
       }
-      for time in [1.0, 2.0] {
-        observer.handle(
-          .init(
-            touch: ObjectIdentifier(touch), phase: .began, point: .zero, time: time, view: button))
-        observer.handle(
-          .init(
-            touch: ObjectIdentifier(touch), phase: .ended, point: .zero, time: time + 0.05,
-            view: button))
-      }
-      #expect(observer.skippedTaps == 2)
-      #expect(environment.recorder.commands.isEmpty)
-
-      clock.nanoseconds += 2_000_000_000  // the window moved on
+      #expect(observer.environment.budget.isRollingBudgetExceeded())
       observer.handle(
-        .init(touch: ObjectIdentifier(touch), phase: .began, point: .zero, time: 5, view: button))
+        .init(touch: ObjectIdentifier(touch), phase: .began, point: .zero, time: 1, view: button))
       observer.handle(
-        .init(touch: ObjectIdentifier(touch), phase: .ended, point: .zero, time: 5.05, view: button)
+        .init(touch: ObjectIdentifier(touch), phase: .ended, point: .zero, time: 1.05, view: button)
       )
       #expect(environment.recorder.autocaptures.count == 1)
     }

@@ -22,8 +22,9 @@ internal fun interface TapSink {
 
 /**
  * Turns touch streams into taps. Between ACTION_DOWN and ACTION_UP it only compares numbers; on a
- * tap's ACTION_UP it spends at most one measured capture ([MAX_TAP_NANOS]) on the main thread.
- * When the SDK's rolling main-thread budget is already spent, the tap is skipped and counted.
+ * tap's ACTION_UP it spends one measured capture on the main thread; captures over [MAX_TAP_NANOS]
+ * are counted. Taps are never skipped for the SDK's rolling main-thread budget: they are rare and
+ * cannot be recaptured, so they still count toward it and replay, which can skip frames, yields.
  * Taps on FLAG_SECURE windows are recorded without any text or labels.
  */
 @MainThread
@@ -35,8 +36,6 @@ internal class TapRecorder(
     private val budget: () -> MainThreadBudget = { MainThreadBudget.shared },
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
-    var skippedForBudget: Long = 0
-        private set
     var overBudget: Long = 0
         private set
     var captured: Long = 0
@@ -108,11 +107,6 @@ internal class TapRecorder(
         val root = window.peekDecorView()
         if (isRepeat || root == null || !isRecording()) return
         val meter = budget()
-        if (meter.isRollingBudgetExceeded()) {
-            skippedForBudget++
-            PathLog.debug("Tap skipped: main-thread budget spent ($skippedForBudget skipped)")
-            return
-        }
         val x = event.x
         val y = event.y
         val isSecure = window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0
@@ -131,7 +125,7 @@ internal class TapRecorder(
     }
 
     companion object {
-        /** Per-tap main-thread budget from docs/PLAN.md §3.2 (0.5 ms). */
+        /** Per-tap main-thread target (0.5 ms); captures over it are only counted. */
         const val MAX_TAP_NANOS = 500_000L
     }
 }

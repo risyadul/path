@@ -118,13 +118,14 @@ class TapRecorderTest {
     }
 
     @Test
-    fun tapsAreSkippedAndCountedWhileTheRollingBudgetIsSpent() {
+    fun tapsAreStillCapturedWhileTheRollingBudgetIsSpent() {
         budget.measure(1L) { nanos += 30_000_000L }
+        assertTrue(budget.isRollingBudgetExceeded())
 
         tap(50f, activity.rowCenterY(1))
 
-        assertTrue(payloads.isEmpty())
-        assertEquals(1L, recorder.skippedForBudget)
+        assertEquals(1, payloads.size)
+        assertEquals(1L, recorder.captured)
     }
 
     private fun tap(
