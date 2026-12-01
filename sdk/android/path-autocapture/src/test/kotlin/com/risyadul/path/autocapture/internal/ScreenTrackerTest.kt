@@ -91,6 +91,91 @@ class ScreenTrackerTest {
         assertEquals(listOf("Checkout"), emitted.map { it.second })
     }
 
+    /** Play services' lifecycle fragment, for example: no view, so not a screen. */
+    @Test
+    fun headlessFragmentsAreNotScreens() {
+        val controller = hostWithHooks()
+        controller
+            .get()
+            .supportFragmentManager
+            .beginTransaction()
+            .add(HOST_ID, CheckoutFragment())
+            .commitNow()
+        looper.idleFor(Duration.ofMillis(150))
+
+        controller
+            .get()
+            .supportFragmentManager
+            .beginTransaction()
+            .add(OtherFragment(), "headless")
+            .commitNow()
+        looper.idleFor(Duration.ofMillis(150))
+
+        assertEquals(listOf("Checkout"), emitted.map { it.second })
+    }
+
+    /**
+     * A host such as NavHostFragment reports its resume after the Fragment it shows; the shown
+     * one is the screen, also two levels down.
+     */
+    @Test
+    fun hostFragmentsYieldToTheScreenTheyShow() {
+        val controller = hostWithHooks()
+        controller
+            .get()
+            .supportFragmentManager
+            .beginTransaction()
+            .add(HOST_ID, HostFragment { HostFragment { CheckoutFragment() } })
+            .commitNow()
+        looper.idleFor(Duration.ofMillis(150))
+
+        assertEquals(listOf("Checkout"), emitted.map { it.second })
+    }
+
+    @Test
+    fun aHostShowingNothingIsItsOwnScreen() {
+        val controller = hostWithHooks()
+        controller
+            .get()
+            .supportFragmentManager
+            .beginTransaction()
+            .add(HOST_ID, HostFragment(child = null))
+            .commitNow()
+        looper.idleFor(Duration.ofMillis(150))
+
+        assertEquals(listOf("HostFragment"), emitted.map { it.second })
+    }
+
+    private fun hostWithHooks(): org.robolectric.android.controller.ActivityController<HostActivity> {
+        val controller = Robolectric.buildActivity(HostActivity::class.java)
+        OptionalHooks
+            .fragments(javaClass.classLoader, tracker, ScreenNames(null), null)
+            ?.register(controller.get())
+        controller.setup()
+        looper.idleFor(Duration.ofMillis(150))
+        emitted.clear()
+        return controller
+    }
+
+    /** Adds its child in onCreate, as NavHostFragment adds its start destination. */
+    class HostFragment(
+        private val child: (() -> Fragment)?,
+    ) : Fragment() {
+        constructor() : this(null)
+
+        override fun onCreate(savedInstanceState: Bundle?) {
+            super.onCreate(savedInstanceState)
+            val next = child ?: return
+            childFragmentManager.beginTransaction().add(CHILD_ID, next()).commit()
+        }
+
+        override fun onCreateView(
+            inflater: android.view.LayoutInflater,
+            container: android.view.ViewGroup?,
+            savedInstanceState: Bundle?,
+        ): View = FrameLayout(inflater.context).apply { id = CHILD_ID }
+    }
+
     class HostActivity : FragmentActivity() {
         override fun onCreate(savedInstanceState: Bundle?) {
             super.onCreate(savedInstanceState)
@@ -115,5 +200,6 @@ class ScreenTrackerTest {
 
     private companion object {
         const val HOST_ID = 0x7f0a0001
+        const val CHILD_ID = 0x7f0a0002
     }
 }

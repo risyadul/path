@@ -10,8 +10,9 @@ import com.risyadul.path.internal.KillSwitch
 
 /**
  * androidx Fragment integration. The library is `compileOnly`: this class is loaded only after
- * [OptionalHooks] confirms the app ships androidx.fragment. Resumed, visible Fragments propose their
- * screen name; DialogFragments are overlays, not screens, and only get their window tracked.
+ * [OptionalHooks] confirms the app ships androidx.fragment. Resumed, shown Fragments with a view that
+ * host no other shown Fragment propose their screen name; DialogFragments are overlays, not screens,
+ * and only get their window tracked.
  */
 @MainThread
 internal class FragmentHooks(
@@ -40,9 +41,22 @@ internal class FragmentHooks(
         f: Fragment,
     ) {
         KillSwitch.guard {
-            if (f !is DialogFragment && !f.isHidden) screens?.propose(names.nameOf(f) ?: return@guard)
+            if (isScreen(f)) screens?.propose(names.nameOf(f) ?: return@guard)
         }
     }
+
+    /**
+     * A shown Fragment with a view that does not itself show another one. Headless Fragments
+     * (Play services' lifecycle fragment, retained workers) have no view. Hosts such as
+     * NavHostFragment report their resume after the Fragment they show, so without this check
+     * the host's name would replace the screen's.
+     */
+    private fun isScreen(f: Fragment): Boolean =
+        f !is DialogFragment && isShown(f) && f.childFragmentManager.fragments.none { isShownChild(it) }
+
+    private fun isShownChild(child: Fragment): Boolean = child !is DialogFragment && child.isResumed && isShown(child)
+
+    private fun isShown(f: Fragment): Boolean = !f.isHidden && f.view != null
 }
 
 /** Registers per-Activity callbacks of an optional library. */

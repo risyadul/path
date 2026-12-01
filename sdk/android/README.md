@@ -136,9 +136,11 @@ and remote config stop it. There is no Gradle plugin, no bytecode rewriting and 
 - **Frustration.** `$rage_tap` is `"true"` when at least 3 taps land within 1 s and 30 dp;
   `$dead_tap` is `"true"` when no clickable view or semantics node was hit.
 - **Screens.** Activity and androidx Fragment resumes propose a screen; only the last proposal in
-  100 ms is recorded, so the innermost visible Fragment wins. DialogFragments and hidden Fragments
-  are not screens. Names come from `@PathScreen`, then `PathAutocaptureConfig.screenNamer`, then
-  the class's simple name. Navigation destinations use the route pattern (never argument values),
+  100 ms is recorded, so the innermost visible Fragment wins. DialogFragments, hidden Fragments,
+  Fragments without a view (such as Play services' lifecycle fragment) and Fragments that host
+  another shown Fragment (such as `NavHostFragment`, which reports its resume after the Fragment
+  it shows) are not screens. Names come from `@PathScreen`, then `PathAutocaptureConfig.screenNamer`,
+  then the class's simple name. Navigation destinations use the route pattern (never argument values),
   or a `PathRouteNamer`. The consumer rules keep `@PathScreen` and Fragment class names in minified
   apps; give other screens explicit names.
 - **Network errors.** `PathOkHttpInterceptor` records `$network_error` for HTTP 400–599 with the
