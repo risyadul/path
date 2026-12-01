@@ -45,6 +45,8 @@ internal class MaskingRules private constructor(
     /** Number of mask-all fallbacks applied (`path.config.masking_rule_fallback`). */
     val fallbackCount: Int,
     val size: Int,
+    /** Every rule matches on class names alone, so a view's decision depends only on its class. */
+    val isClassOnly: Boolean,
 ) {
     val isEmpty: Boolean get() = size == 0
     val usesPathId: Boolean get() = byPathId.isNotEmpty()
@@ -89,7 +91,7 @@ internal class MaskingRules private constructor(
         private const val MAX_RULES = 200
         private val KNOWN_RULE_FIELDS = setOf("match", "action")
 
-        val EMPTY = MaskingRules(emptyMap(), emptyMap(), emptyMap(), emptyList(), false, 0, 0)
+        val EMPTY = MaskingRules(emptyMap(), emptyMap(), emptyMap(), emptyList(), false, 0, 0, isClassOnly = true)
 
         fun of(rules: List<MaskingRule>): MaskingRules = build(rules, isMaskAll = false, fallbacks = 0)
 
@@ -155,7 +157,17 @@ internal class MaskingRules private constructor(
                     else -> unindexed.add(rule)
                 }
             }
-            return MaskingRules(byPathId, byClass, bySelector, unindexed, isMaskAll, fallbacks, rules.size + fallbacks)
+            val isClassOnly = rules.all { it.className != null && it.pathId == null && it.selector == null }
+            return MaskingRules(
+                byPathId,
+                byClass,
+                bySelector,
+                unindexed,
+                isMaskAll,
+                fallbacks,
+                rules.size + fallbacks,
+                isClassOnly,
+            )
         }
 
         /** `…>CardView:eq(0)#pickup` → `CardView`; null for `[root]` or an unparsable selector. */

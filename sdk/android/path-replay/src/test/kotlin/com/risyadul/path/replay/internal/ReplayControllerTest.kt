@@ -306,6 +306,8 @@ class ReplayControllerTest {
     private class RecordingCopier(
         private val fill: Int,
         override val isRequestedOffMain: Boolean = false,
+        /** Runs between the request and its result, as a draw during a real readback would. */
+        private val duringCopy: () -> Unit = {},
     ) : PixelCopier {
         var calls = 0
         var last: Bitmap? = null
@@ -321,6 +323,7 @@ class ReplayControllerTest {
             calls++
             last = bitmap
             bitmap.eraseColor(fill)
+            duringCopy()
             onDone(true)
             return true
         }
@@ -332,7 +335,7 @@ class ReplayControllerTest {
         surfaceGuard: SurfaceGuard = SurfaceGuard(),
     ) = ReplayRecorder(
         controller = controller,
-        // A frozen clock: a cold JVM must not push the walk past its 4 ms deadline.
+        // A frozen clock: a cold JVM must not push the walk past its 8 ms deadline.
         collector = MaskCollector(MaskTags(AutocaptureR.id.path_mask, R.id.path_unmask)) { 0L },
         copier = copier,
         surfaceGuard = surfaceGuard,
@@ -396,6 +399,59 @@ class ReplayControllerTest {
         val firstFrame = records.indexOfFirst { it.has(2) }
         assertTrue("viewport precedes the frame", records.indexOfFirst { it.has(6) } in 0 until firstFrame)
         assertTrue(bitmap.width <= 360)
+    }
+
+    @Test
+    fun `a frame drawn over during the copy is kept when a second walk finds the same masks`() {
+        val controller = active()
+        val activity = activityWithText()
+        val copier = RecordingCopier(Color.WHITE, duringCopy = controller.gate::onDraw)
+        val recorder = recorder(controller, copier)
+        recorder.onActivityResumed(activity)
+        recorder.capture()
+        idle()
+
+        assertEquals(1L, controller.stats.framesRechecked.get())
+        assertEquals(1L, controller.stats.framesCaptured.get())
+        assertEquals(0L, controller.stats.framesStale.get())
+        assertFalse("the slot is free for the next capture", controller.gate.isInFlight)
+    }
+
+    @Test
+    fun `a frame drawn over during the copy is dropped when a mask moved`() {
+        val controller = active()
+        val activity = activityWithText()
+        val content = activity.findViewById<FrameLayout>(android.R.id.content)
+        val label = (content.getChildAt(0) as FrameLayout).getChildAt(0)
+        val copier =
+            RecordingCopier(Color.WHITE) {
+                label.translationX = 50f
+                controller.gate.onDraw()
+            }
+        val recorder = recorder(controller, copier)
+        recorder.onActivityResumed(activity)
+        recorder.capture()
+        idle()
+
+        assertEquals(1L, controller.stats.framesStale.get())
+        assertEquals(0L, controller.stats.framesRechecked.get())
+        assertEquals(0L, controller.stats.framesCaptured.get())
+        assertFalse(controller.gate.isInFlight)
+    }
+
+    @Test
+    fun `a frame drawn over during the copy is dropped after a scroll or layout even if the masks match`() {
+        val controller = active()
+        val activity = activityWithText()
+        val copier = RecordingCopier(Color.WHITE, duringCopy = controller.gate::onGeometryChanged)
+        val recorder = recorder(controller, copier)
+        recorder.onActivityResumed(activity)
+        recorder.capture()
+        idle()
+
+        assertEquals(1L, controller.stats.framesStale.get())
+        assertEquals(0L, controller.stats.framesRechecked.get())
+        assertEquals(0L, controller.stats.framesCaptured.get())
     }
 
     @Test

@@ -20,6 +20,7 @@ import androidx.annotation.RequiresApi
 import com.risyadul.path.autocapture.PathWindowObserver
 import com.risyadul.path.internal.KillSwitch
 import com.risyadul.path.internal.MainThreadBudget
+import com.risyadul.path.internal.PathLog
 import com.risyadul.path.replay.internal.RecorderHooks
 import com.risyadul.path.replay.internal.ReplayController
 import com.risyadul.path.replay.internal.wire.ReplayRecord
@@ -34,7 +35,7 @@ import kotlin.math.roundToInt
  * removed after replay opt-out and, on their next call, once the kill switch has tripped. When the
  * replay thread arms a capture it adds one [MessageQueue.IdleHandler]; on idle it checks the last
  * frame and the shared main-thread budget, walks the tree once for mask rectangles
- * (≤ [maxCaptureNanos], 4 ms by default, aborting and skipping past it) and requests a PixelCopy through
+ * (≤ [maxCaptureNanos], 8 ms by default, aborting and skipping past it) and requests a PixelCopy through
  * [copier], delivered on the replay thread. FLAG_SECURE windows are never copied. Windows whose
  * surface is about to go (Activity paused, decor detached) are marked in [surfaceGuard] first.
  * Touches come from autocapture's Window.Callback hook, MOVE coalesced to 10 Hz; touches on
@@ -72,6 +73,7 @@ internal class ReplayRecorder(
     private var originY = 0
     private val location = IntArray(2)
     private val rects = MaskRects()
+    private val recheckRects = MaskRects()
     private var pooled: Bitmap? = null
     private var isListening = false
     private var isDetachPosted = false
@@ -362,14 +364,28 @@ internal class ReplayRecorder(
                     isRequested = requestCopy(window, decor, density, viewport, snapshot, atMs)
                 }
             }
-        val end = nanoTime()
-        controller.stats.recordMainThreadNanos(if (report.isMeasured) report.elapsedNanos else end - start)
+        charge(report, start, isComplete)
+        if (!isRequested) gate.abandon(now)
+    }
+
+    /** Records one main-thread walk's cost and strikes self-protection when it overran. */
+    private fun charge(
+        report: MainThreadBudget.Report,
+        start: Long,
+        isComplete: Boolean,
+    ) {
+        controller.stats.recordMainThreadNanos(if (report.isMeasured) report.elapsedNanos else nanoTime() - start)
         if (!isComplete || report.isCallBudgetExceeded) {
             controller.stats.capturesOverBudget.incrementAndGet()
-            controller.protection.onCaptureOverBudget()
+            val isWarmingUp = collector.wasWarmingUp
+            PathLog.debug(
+                "Replay walk over budget: ${report.elapsedNanos / NANOS_PER_MICRO} µs, complete=$isComplete, " +
+                    "warming up=$isWarmingUp",
+            )
+            // Filling per-class caches is a one-time cost; only a warm walk that overruns is a strike.
+            if (!isWarmingUp) controller.protection.onCaptureOverBudget()
         }
         if (report.isRollingBudgetExceeded) controller.protection.onRollingBudgetExceeded()
-        if (!isRequested) gate.abandon(now)
     }
 
     private fun requestCopy(
@@ -392,28 +408,108 @@ internal class ReplayRecorder(
                 window,
                 source,
                 bitmap,
-                isWanted = { gate.isFresh(snapshot) },
+                isWanted = { controller.isActive },
             ) { isSuccess ->
                 KillSwitch.guard {
                     val finishedAt = SystemClock.uptimeMillis()
                     when {
-                        !gate.isFresh(snapshot) -> {
-                            controller.stats.framesStale.incrementAndGet()
-                            gate.finish(finishedAt)
-                        }
                         !isSuccess -> {
-                            controller.stats.captureFailures.incrementAndGet()
+                            if (controller.isActive) controller.stats.captureFailures.incrementAndGet()
                             gate.abandon(finishedAt)
                         }
-                        else -> {
+                        gate.isFresh(snapshot) -> {
                             controller.onCopied(frame, viewport)
                             gate.finish(finishedAt)
                         }
+                        else -> recheckOnIdle(Pending(frame, viewport, snapshot, source, WeakReference(decor)))
                     }
                 }
             }
         if (!isRequested) controller.stats.captureFailures.incrementAndGet()
         return isRequested
+    }
+
+    /** A copied frame that waits for its recheck walk. */
+    private class Pending(
+        val frame: CopiedFrame,
+        val viewport: ReplayRecord.Viewport,
+        val snapshot: CaptureGate.Snapshot,
+        val source: Rect,
+        val decor: WeakReference<View>,
+    )
+
+    /**
+     * The window drew again while its pixels were copied (an animation that keeps running, say).
+     * At the next main-thread idle the tree is walked once more. The frame is kept only when no
+     * layout pass or scroll happened since the first walk and every mask rectangle is exactly where
+     * that walk put it, so masked content cannot have slipped out from under its mask; otherwise
+     * it is dropped as stale. Any thread.
+     */
+    private fun recheckOnIdle(pending: Pending) {
+        mainHandler.post {
+            KillSwitch.guard {
+                Looper.myQueue().addIdleHandler {
+                    KillSwitch.guard { recheck(pending) }
+                    false
+                }
+            }
+        }
+    }
+
+    private fun recheck(pending: Pending) {
+        val now = SystemClock.uptimeMillis()
+        val decor = pending.decor.get()
+        if (decor == null || !canRecheck(decor, pending)) {
+            dropStale(now, pending, reason = "window or geometry changed")
+            return
+        }
+        val start = nanoTime()
+        val deadline = start + maxCaptureNanos
+        var isComplete = false
+        val report =
+            budget.measure(maxCaptureNanos) {
+                isComplete = collector.collect(decor, controller.rules, deadline, recheckRects, pathIdTagKey)
+            }
+        charge(report, start, isComplete)
+        if (!isComplete || !recheckRects.matches(pending.frame.masks)) {
+            dropStale(now, pending, reason = "masks moved")
+            return
+        }
+        controller.stats.framesRechecked.incrementAndGet()
+        controller.post {
+            controller.onCopied(pending.frame, pending.viewport)
+            gate.finish(SystemClock.uptimeMillis())
+        }
+    }
+
+    /**
+     * Still the captured window at the walked size, replay still on, no layout pass or scroll since
+     * the walk, the last frame on time and budget left.
+     */
+    private fun canRecheck(
+        decor: View,
+        pending: Pending,
+    ): Boolean =
+        currentWindow()?.peekDecorView() === decor &&
+            decor.width == pending.source.width() &&
+            decor.height == pending.source.height() &&
+            controller.isActive &&
+            !controller.protection.isDisabled &&
+            gate.isGeometryUnchanged(pending.snapshot) &&
+            !decor.isLayoutRequested &&
+            frameMonitor?.isLastFrameSlow() != true &&
+            !budget.isRollingBudgetExceeded()
+
+    private fun dropStale(
+        now: Long,
+        pending: Pending,
+        reason: String,
+    ) {
+        if (controller.isActive) {
+            controller.stats.framesStale.incrementAndGet()
+            PathLog.debug("Replay recheck dropped a frame after ${gate.drawsSince(pending.snapshot)} draw(s): $reason")
+        }
+        gate.finish(now)
     }
 
     /** One pooled bitmap: a single capture is in flight at a time, so main and replay never share it. */
@@ -489,9 +585,10 @@ internal class ReplayRecorder(
     override fun onActivityDestroyed(activity: Activity) = Unit
 
     companion object {
-        /** docs/PLAN.md §3.2: ≤ 4 ms main-thread time per capture. */
-        const val MAX_CAPTURE_NANOS = 4_000_000L
+        /** ≤ 8 ms main-thread time per capture: half a 60 Hz frame. */
+        const val MAX_CAPTURE_NANOS = 8_000_000L
         private const val MOVE_INTERVAL_MILLIS = 100L
+        private const val NANOS_PER_MICRO = 1_000L
         private const val PORTRAIT = 0
         private const val LANDSCAPE = 1
     }

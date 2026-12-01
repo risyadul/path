@@ -13,6 +13,7 @@ import com.risyadul.path.internal.MainThreadBudget
 import com.risyadul.path.internal.capture.ReplayBridge
 import com.risyadul.path.replay.internal.CoreReplayHost
 import com.risyadul.path.replay.internal.ReplayController
+import com.risyadul.path.replay.internal.capture.CustomDrawnClasses
 import com.risyadul.path.replay.internal.capture.FrameMonitor
 import com.risyadul.path.replay.internal.capture.MaskCollector
 import com.risyadul.path.replay.internal.capture.MaskTags
@@ -40,7 +41,7 @@ import com.risyadul.path.autocapture.R as AutocaptureR
  *
  * Main-thread cost: draw listeners only bump a counter; a capture runs only when the window
  * changed and the main thread is idle, at most `max_fps` times a second, skips when the last frame
- * was slow or the SDK's 2% main-thread budget is spent, walks the view tree once within 4 ms
+ * was slow or the SDK's 5% main-thread budget is spent, walks the view tree once within 8 ms
  * (aborting and skipping past it; [PathReplayOptions] raises this for test builds) and leaves pixel
  * copy, masking, encoding, storage and upload to background threads. Replay turns itself off if
  * its own work costs more than that three times within a minute, and stays off for this app
@@ -105,7 +106,11 @@ public object PathReplay {
             val recorder =
                 ReplayRecorder(
                     controller = created,
-                    collector = MaskCollector(MaskTags(AutocaptureR.id.path_mask, R.id.path_unmask)),
+                    collector =
+                        MaskCollector(
+                            MaskTags(AutocaptureR.id.path_mask, R.id.path_unmask),
+                            customDrawn = CustomDrawnClasses { task -> handler.post(task) },
+                        ),
                     copier = PlatformPixelCopier(handler, surfaceGuard),
                     surfaceGuard = surfaceGuard,
                     frameMonitor = monitor,

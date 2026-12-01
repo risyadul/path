@@ -146,9 +146,9 @@ and remote config stop it. There is no Gradle plugin, no bytecode rewriting and 
   UUID, hex, email, long-digit and token segments become `:id` (or pass a `PathRouteTemplate`).
   The host is the `$host` property. Bodies, headers and query values are never read. Failures
   without a response are not recorded (the schema requires a status).
-- **Main thread.** A tap costs one measured capture of at most 0.5 ms on the shared
-  `MainThreadBudget`; while the rolling 2% budget is spent, taps are skipped and counted rather
-  than captured late. Class and resource names, selectors, rage taps and JSON are built on the
+- **Main thread.** A tap costs one measured capture on the shared `MainThreadBudget`, aiming at
+  0.5 ms (slower captures are counted). Taps are never skipped for the rolling 5% budget: they are
+  rare and cannot be captured again, so they count toward it and replay backs off instead. Class and resource names, selectors, rage taps and JSON are built on the
   `path-core` worker. One input event produces at most one interaction.
 
 ## Session replay
@@ -174,8 +174,8 @@ view.pathUnmask()             // show safe content; pathMask() hides more
   second (default 5) the replay thread arms one `MessageQueue.IdleHandler`; on idle it skips when
   the last frame was slow (FrameMetrics, delivered off the main thread: past its own deadline on
   API 31+, so pipelined frames on 90/120 Hz displays still count as on time; over 1.5 refresh
-  intervals before that) or the shared 2% budget is spent, walks the tree once for mask
-  rectangles (≤ 4 ms, aborted and skipped past that) and calls `PixelCopy` into a pooled bitmap
+  intervals before that) or the shared 5% budget is spent, walks the tree once for mask
+  rectangles (≤ 8 ms, aborted and skipped past that) and calls `PixelCopy` into a pooled bitmap
   scaled to ≤ 360 px wide. A window with changes not drawn yet is not walked. From API 34 the main
   thread makes the request, which returns at once; on API 28–33 `PixelCopy` reads pixels back on
   the calling thread, so the request is posted to the replay thread, for the walked window size,
@@ -186,8 +186,10 @@ view.pathUnmask()             // show safe content; pathMask() hides more
   invisible before its surface is released. The main thread waits on that lock only when a window
   closes during a readback, while the replay thread holds it at display priority. On API 28–33 a
   paused Activity's window (under a permission dialog, say) is not captured. Skips show in
-  `skipped_closing_window` and `skipped_pending_draw`. A frame is dropped when anything drew
-  between the walk and the copy. Masking, deduplication, WebP encoding (lossy on API 30+),
+  `skipped_closing_window` and `skipped_pending_draw`. When anything drew between the walk and
+  the copy (a looping animation, say), the tree is walked again at the next idle and the frame is
+  kept only if every mask rectangle is exactly where it was (`frames_rechecked`), else dropped
+  (`frames_stale`). Masking, deduplication, WebP encoding (lossy on API 30+),
   chunking, storage and upload run on background threads. `FLAG_SECURE` windows are never copied;
   they leave a frame record with no image, record no touches, and their taps carry no text or
   labels.
@@ -197,23 +199,29 @@ view.pathUnmask()             // show safe content; pathMask() hides more
   view; inputs and opaque views (WebView, video surfaces, Compose roots) are unmasked only by a
   decision on that view itself, never an inherited one, and password fields never. App and
   third-party classes that override `onDraw`/`dispatchDraw` and views with bitmap backgrounds are
-  masked unless unmasked; a group masked on itself is painted as one block unless a descendant is
-  unmasked; content inside rotated or scaled views is masked by their transformed bounds.
-  Remote `masking_rules` follow the fail-closed reader in `spec/README.md`.
+  masked unless unmasked; finding that out takes reflection, so it runs once per class on the
+  replay thread and a class not checked yet is masked meanwhile. A group masked on itself is
+  painted as one block unless a descendant is unmasked; content inside rotated or scaled views is
+  masked by their transformed bounds. Remote `masking_rules` follow the fail-closed reader in
+  `spec/README.md`; when every rule matches on class alone, a view's decision is cached per class.
+  On a vivo V2236 (MT6765) a walk of the 160 visible views of a production home screen takes
+  p50 3.1 ms and p90 4.0 ms once warm.
 - **Wire and upload.** `ReplayChunk` protobuf (`spec/replay/v1/replay.proto`, hand-written
   encoder) gzipped to `POST /v1/replay`, closed at ~60 KiB, 30 s, app background or session change.
   Chunks wait in `noBackupFilesDir/path-replay/queue` (≤ 20 MB and ≤ 7 days, oldest dropped).
   Consent is checked again right before each upload. Responses follow path-core's rules:
   401/403/404/407 pause, other 4xx drop, 408/429/5xx retry with jitter. A disk error turns replay
   off for the session only; it never trips the SDK kill switch.
-- **Self-protection.** Three captures over 4 ms, or three rolling-budget overruns after a capture,
-  within one minute turn replay off for the process; older strikes are forgotten. The verdict is
+- **Self-protection.** Three captures over 8 ms, or three rolling-budget overruns after a capture,
+  within one minute turn replay off for the process; older strikes are forgotten. A walk that
+  fills per-class caches for the first time (class names, resource names) is not a strike: that
+  cost does not recur. The verdict is
   stored per app build for 7 days, so later sessions and launches start with replay off. The app's
   own slow frames are not strikes: replay only skips capturing right after them.
 - **Test builds on slow devices.** `PathReplayOptions(maxCaptureMillis = 16,
   mainThreadBudgetPercent = 10)` passed to `PathReplay.install` raises the per-capture walk deadline
-  and its self-protection threshold (4–16 ms) and the SDK-wide rolling main-thread allowance that
-  replay and autocapture share (2–10% of each second). Both are clamped. Use them only in internal
+  and its self-protection threshold (8–16 ms) and the SDK-wide rolling main-thread allowance that
+  replay and autocapture share (5–10% of each second). Both are clamped. Use them only in internal
   builds, for example to try replay on an emulator or a low-end phone; performance numbers from
   such a build are not comparable.
 
@@ -277,7 +285,8 @@ check. Run `./gradlew apiDump` and review the changed API files after an intenti
 ## Performance
 
 All main-thread capture paths use the SDK's shared `MainThreadBudget`. Each measurement supplies
-its own per-call limit and draws from the same rolling allowance of 2% of the trailing second.
+its own per-call limit and draws from the same rolling allowance of 5% of the trailing second (50 ms; Heap and
+Contentsquare together added about 183 ms per second on a Xiaomi 12T).
 The shared meter is main-thread only: off-main calls run unmeasured, and only the SDK's own debug variant fails fast (published artifacts never throw). It prorates usage in the oldest bucket, which can overestimate
 early work or underestimate late work by up to 3.90625 ms (3,906,250 ns) in either direction.
 

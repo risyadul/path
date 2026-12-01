@@ -3,7 +3,6 @@
 package com.risyadul.path.replay.internal.capture
 
 import android.content.res.Resources
-import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.RectF
 import android.graphics.drawable.BitmapDrawable
@@ -59,6 +58,13 @@ internal class MaskRects {
 
     fun copy(): IntArray = rects.copyOf(count * 4)
 
+    /** True when these are exactly [other]'s rectangles, in the same order. */
+    fun matches(other: IntArray): Boolean {
+        if (other.size != count * 4) return false
+        for (i in other.indices) if (rects[i] != other[i]) return false
+        return true
+    }
+
     private companion object {
         const val INITIAL = 64
     }
@@ -92,10 +98,14 @@ internal class MaskTags(
 @Suppress("TooManyFunctions") // Small helpers keep the per-view walk branch-light.
 internal class MaskCollector(
     private val tags: MaskTags,
+    private val customDrawn: CustomDrawnClasses = CustomDrawnClasses(),
     private val nanoTime: () -> Long = System::nanoTime,
 ) {
     private val traits = HashMap<Class<*>, Int>()
     private val classNamesCache = HashMap<Class<*>, Array<String>>()
+
+    /** Rule decisions per class while [MaskingRules.isClassOnly]; cleared when the rules change. */
+    private val classDecisions = HashMap<Class<*>, Int>()
     private val entryNames = HashMap<Int, String?>()
     private val subject = Subject()
     private val matrixBounds = RectF()
@@ -106,6 +116,14 @@ internal class MaskCollector(
     private var deadline = 0L
     private var resources: Resources? = null
     private var revealed = 0
+    private var coldLookups = 0
+
+    /**
+     * True when the last walk filled per-class or per-id caches (reflection, class names, resource
+     * entry names). That one-time cost does not recur for those classes, so an overrun it caused
+     * is not held against replay.
+     */
+    val wasWarmingUp: Boolean get() = coldLookups > 0
 
     private val segmentIndices = IntArray(MAX_DEPTH)
     private val segmentIds = IntArray(MAX_DEPTH)
@@ -122,12 +140,14 @@ internal class MaskCollector(
         pathIdTagKey: Int? = null,
     ): Boolean {
         into.clear()
+        if (rules !== this.rules) classDecisions.clear()
         this.rules = rules
         this.out = into
         this.deadline = deadlineNanos
         this.pathIdKey = pathIdTagKey
         this.resources = root.resources
         this.revealed = 0
+        this.coldLookups = 0
         val width = root.width
         val height = root.height
         visit(root, 0f, 0f, 0, DECISION_INHERIT_NONE, 0, 0, width, height, null, 0)
@@ -298,35 +318,6 @@ internal class MaskCollector(
             else -> effective == DECISION_MASK
         }
 
-    /** Whether an app or third-party class in [type]'s hierarchy draws its own content. */
-    private fun isCustomDrawn(type: Class<*>): Boolean {
-        var current: Class<*>? = type
-        while (current != null && !isFramework(current.name)) {
-            if (declaresDraw(current, ON_DRAW) || declaresDraw(current, DISPATCH_DRAW)) return true
-            current = current.superclass
-        }
-        return false
-    }
-
-    private fun isFramework(name: String): Boolean = FRAMEWORK_PACKAGES.any(name::startsWith)
-
-    /** A class whose methods cannot be inspected is treated as drawing its own content. */
-    @Suppress("SwallowedException") // A missing method is the expected "does not draw" answer.
-    private fun declaresDraw(
-        type: Class<*>,
-        name: String,
-    ): Boolean =
-        try {
-            type.getDeclaredMethod(name, Canvas::class.java)
-            true
-        } catch (_: NoSuchMethodException) {
-            false
-        } catch (_: LinkageError) {
-            true
-        } catch (_: SecurityException) {
-            true
-        }
-
     private fun isTextMasked(
         text: TextView,
         effective: Int,
@@ -357,20 +348,41 @@ internal class MaskCollector(
         var decision = DECISION_INHERIT_NONE
         if (plainTag == MaskTags.UNMASK_TAG || view.getTag(tags.unmaskKey) == true) decision = DECISION_UNMASK
         if (rules.isEmpty) return decision
-        subject.bind(view, depth)
-        return when (rules.decide(subject)) {
+        val ruled =
+            if (rules.isClassOnly) {
+                classDecisions.getOrPut(view.javaClass) { decideByRules(view, depth) }
+            } else {
+                decideByRules(view, depth)
+            }
+        return when (ruled) {
             MaskingRules.DECISION_MASK -> DECISION_MASK
             MaskingRules.DECISION_UNMASK -> DECISION_UNMASK
             else -> decision
         }
     }
 
-    /** The view kind plus [TRAIT_CUSTOM_DRAWN], computed once per class. */
-    private fun traitsOf(type: Class<*>): Int =
-        traits.getOrPut(type) {
-            val kind = kindOf(type)
-            if (isCustomDrawn(type)) kind or TRAIT_CUSTOM_DRAWN else kind
-        }
+    private fun decideByRules(
+        view: View,
+        depth: Int,
+    ): Int {
+        subject.bind(view, depth)
+        return rules.decide(subject)
+    }
+
+    /**
+     * The view kind plus [TRAIT_CUSTOM_DRAWN], computed once per class. Until [customDrawn] knows
+     * the class, it counts as custom-drawn: masked unless unmasked.
+     */
+    private fun traitsOf(type: Class<*>): Int = traits[type] ?: resolveTraits(type)
+
+    private fun resolveTraits(type: Class<*>): Int {
+        coldLookups++
+        val kind = kindOf(type)
+        val isDrawn = customDrawn.lookup(type) ?: return kind or TRAIT_CUSTOM_DRAWN
+        val value = if (isDrawn) kind or TRAIT_CUSTOM_DRAWN else kind
+        traits[type] = value
+        return value
+    }
 
     private fun kindOf(type: Class<*>): Int =
         when {
@@ -387,6 +399,7 @@ internal class MaskCollector(
 
     private fun classNamesOf(type: Class<*>): Array<String> =
         classNamesCache.getOrPut(type) {
+            coldLookups++
             val names = ArrayList<String>()
             var current: Class<*>? = type
             while (current != null && current != Any::class.java) {
@@ -405,6 +418,7 @@ internal class MaskCollector(
         val res = resources
         if (res == null || id == View.NO_ID || id ushr PACKAGE_SHIFT == 0) return null
         if (entryNames.containsKey(id)) return entryNames[id]
+        coldLookups++
         val name =
             try {
                 res.getResourceEntryName(id)
@@ -480,17 +494,11 @@ internal class MaskCollector(
         private const val KIND_MASK = 0xFF
         private const val TRAIT_CUSTOM_DRAWN = 0x100
         private const val MAX_DEPTH = 128
-        private const val DEADLINE_CHECK_MASK = 31
+        private const val DEADLINE_CHECK_MASK = 7
         private const val PACKAGE_SHIFT = 24
         private const val MAX_CACHED_IDS = 4_096
         private const val ROOT = "[root]"
         private const val COMPOSE_VIEW = "androidx.compose.ui.platform.AndroidComposeView"
-        private const val ON_DRAW = "onDraw"
-        private const val DISPATCH_DRAW = "dispatchDraw"
-
-        /** Known widgets: their drawing is handled by kind (text, image, opaque) or draws no content. */
-        private val FRAMEWORK_PACKAGES =
-            arrayOf("android.", "androidx.", "com.android.", "com.google.android.material.")
         private const val TEXT_PASSWORD = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         private const val TEXT_VISIBLE_PASSWORD =
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD

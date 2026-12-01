@@ -69,6 +69,30 @@ class MaskCollectorTest {
     private fun row(index: Int) = listOf(0, index * ROW, WIDTH, (index + 1) * ROW)
 
     @Test
+    fun `class rule decisions are cached per class and dropped when the rules change`() {
+        val unmaskText = MaskingRules.parse(JSONArray("""[{"match":{"class":"TextView"},"action":"unmask"}]"""))
+        val maskNothing = MaskingRules.parse(JSONArray("""[{"match":{"class":"ImageView"},"action":"unmask"}]"""))
+        val root = column(text(), text())
+        assertEquals(emptyList<List<Int>>(), collect(root, unmaskText))
+        assertEquals(emptyList<List<Int>>(), collect(root, unmaskText))
+        assertEquals(listOf(row(0), row(1)), collect(root, maskNothing))
+    }
+
+    @Test
+    fun `only a walk that fills its caches is warming up`() {
+        val root = column(text(), image())
+        collect(root)
+        assertTrue(collector.wasWarmingUp)
+        collect(root)
+        assertFalse(collector.wasWarmingUp)
+        val rules = MaskingRules.parse(JSONArray("""[{"match":{"class":"TextView"},"action":"unmask"}]"""))
+        collect(root, rules)
+        assertTrue("class names are resolved for the rules", collector.wasWarmingUp)
+        collect(root, rules)
+        assertFalse(collector.wasWarmingUp)
+    }
+
+    @Test
     fun `text images and inputs are masked by default`() {
         val root = column(text(), image(), EditText(context), View(context), text(label = ""))
         assertEquals(listOf(row(0), row(1), row(2)), collect(root))
@@ -222,6 +246,29 @@ class MaskCollectorTest {
     fun `custom-drawn app views are masked by default and shown by an unmask`() {
         val root = column(Chart(context), Chart(context).apply { pathUnmask() }, PlainChart(context))
         assertEquals(listOf(row(0)), collect(root))
+    }
+
+    @Test
+    fun `a class still being checked off the main thread is masked until the answer arrives`() {
+        val queued = ArrayList<Runnable>()
+        val deferred =
+            MaskCollector(
+                MaskTags(AutocaptureR.id.path_mask, R.id.path_unmask),
+                customDrawn = CustomDrawnClasses(queued::add),
+            )
+        val root = column(PlainChart(context))
+        val rects = MaskRects()
+
+        assertTrue(deferred.collect(root, MaskingRules.EMPTY, farDeadline, rects))
+        assertEquals("masked while unknown", listOf(row(0)), rects.copy().toList().chunked(4))
+        assertEquals(1, queued.size)
+
+        assertTrue(deferred.collect(root, MaskingRules.EMPTY, farDeadline, rects))
+        assertEquals("queued once", 1, queued.size)
+
+        queued.forEach(Runnable::run)
+        assertTrue(deferred.collect(root, MaskingRules.EMPTY, farDeadline, rects))
+        assertEquals("a plain view is shown once known", 0, rects.count)
     }
 
     @Test

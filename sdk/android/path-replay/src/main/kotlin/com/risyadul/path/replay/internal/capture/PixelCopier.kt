@@ -83,7 +83,8 @@ internal class SurfaceGuard(
  * on the calling thread before it returns, so the request is posted to [handler] and made there,
  * under [guard], with the walked [source] rectangle so a window resized meanwhile cannot shift
  * the pixels against the masks. A later request does not weaken masking: any draw after the mask
- * walk makes the frame stale ([CaptureGate.isFresh]) and it is dropped.
+ * walk makes the frame stale ([CaptureGate.isFresh]): it is kept only if a second walk finds
+ * every mask where it was.
  */
 @RequiresApi(Build.VERSION_CODES.P)
 internal class PlatformPixelCopier(

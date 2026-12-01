@@ -31,6 +31,18 @@ class MaskingRulesTest {
     }
 
     @Test
+    fun `rules matching on class alone are class-only`() {
+        assertTrue(rules("""[{"match":{"class":"TextView"},"action":"unmask"}]""").isClassOnly)
+        assertTrue(MaskingRules.EMPTY.isClassOnly)
+        assertFalse(rules("""[{"match":{"path_id":"pay"},"action":"mask"}]""").isClassOnly)
+        assertFalse(
+            rules(
+                """[{"match":{"class":"TextView","selector":"[root]>TextView:eq(0)"},"action":"mask"}]""",
+            ).isClassOnly,
+        )
+    }
+
+    @Test
     fun `every supplied criterion must match`() {
         val rules = rules("""[{"match":{"class":"TextView","path_id":"pay"},"action":"unmask"}]""")
         assertEquals(MaskingRules.DECISION_NONE, rules.decide(FakeSubject(pathId = "other")))

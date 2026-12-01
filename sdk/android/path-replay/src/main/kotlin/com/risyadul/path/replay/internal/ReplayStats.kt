@@ -10,6 +10,9 @@ internal class ReplayStats {
     val framesCaptured = AtomicLong()
     val framesUnchanged = AtomicLong()
     val framesStale = AtomicLong()
+
+    /** Frames drawn over during the copy and kept because a second walk found the same masks. */
+    val framesRechecked = AtomicLong()
     val skippedSlowFrame = AtomicLong()
     val skippedBudget = AtomicLong()
     val capturesOverBudget = AtomicLong()
@@ -43,6 +46,7 @@ internal class ReplayStats {
             "frames_captured" to framesCaptured.get(),
             "frames_unchanged" to framesUnchanged.get(),
             "frames_stale" to framesStale.get(),
+            "frames_rechecked" to framesRechecked.get(),
             "skipped_slow_frame" to skippedSlowFrame.get(),
             "skipped_budget" to skippedBudget.get(),
             "captures_over_budget" to capturesOverBudget.get(),

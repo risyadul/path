@@ -17,6 +17,10 @@ internal class CaptureGate {
     @Volatile
     private var walkedGeneration = 0
 
+    /** Layout passes and scrolls only: the draws that can move views. */
+    @Volatile
+    private var geometryGeneration = 0
+
     @Volatile
     private var lastFinishedAt = Long.MIN_VALUE / 2
 
@@ -36,6 +40,7 @@ internal class CaptureGate {
     /** OnGlobalLayoutListener / OnScrollChangedListener: a counter bump. Main thread. */
     fun onGeometryChanged() {
         drawGeneration++
+        geometryGeneration++
     }
 
     /** Background ticker: true when an idle capture should be armed now (and marks it in flight). */
@@ -62,7 +67,7 @@ internal class CaptureGate {
 
     /** Called on main right before the walk; the snapshot is checked again when pixels arrive. */
     fun beginWalk(): Snapshot {
-        val snapshot = Snapshot(drawGeneration)
+        val snapshot = Snapshot(drawGeneration, geometryGeneration)
         walkedGeneration = snapshot.draw
         return snapshot
     }
@@ -75,14 +80,21 @@ internal class CaptureGate {
 
     /**
      * Whether pixels copied after [snapshot] still match the walked tree. Any draw in between makes
-     * the frame stale and it is dropped, always: a draw can move content the mask rectangles were
-     * computed for, so a looping animation records no frames rather than unmasked ones.
+     * the frame stale: a draw can move content the mask rectangles were computed for. The recorder
+     * then keeps it only if a second walk finds every mask where it was, so a looping animation
+     * still records frames, never unmasked ones.
      */
     fun isFresh(snapshot: Snapshot): Boolean {
         if (drawGeneration == snapshot.draw) return true
         walkedGeneration = NEVER
         return false
     }
+
+    /** True when no layout pass or scroll happened since [snapshot]'s walk. */
+    fun isGeometryUnchanged(snapshot: Snapshot): Boolean = geometryGeneration == snapshot.geometry
+
+    /** Draws since [snapshot]'s walk. */
+    fun drawsSince(snapshot: Snapshot): Int = drawGeneration - snapshot.draw
 
     fun finish(nowMillis: Long) {
         lastFinishedAt = nowMillis
@@ -91,6 +103,7 @@ internal class CaptureGate {
 
     class Snapshot(
         val draw: Int,
+        val geometry: Int,
     )
 
     enum class IdleDecision {
