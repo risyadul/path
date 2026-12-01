@@ -44,14 +44,13 @@ run next to those tools first, compare numbers, and replace each one only after 
 
 ## How it works
 
-```text
- Android SDK ─┐                      ┌─ /v1/*  ─► Collector (Go) ──► ClickHouse, S3 store; reads Postgres
- iOS SDK ─────┼─► HAProxy ─► Caddy ──┼─ /api/* ─► Query API (Go) ──► ClickHouse, Postgres, S3 store
- Browser ─────┘                      └─ /*     ─► Dashboard (React SPA, static files)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/architecture/architecture-dark.png">
+  <img src="docs/architecture/architecture.png" alt="Path architecture: the Android and iOS SDKs and the dashboard browser reach the self-hosted server through an HAProxy and Caddy edge. The edge routes /v1 ingest to the Go collector, which writes events to ClickHouse and replay chunks to an S3 store and reads write keys from Postgres, and routes /api to the Go query API, which reads ClickHouse, Postgres and the S3 store." width="960">
+</picture>
 
- ClickHouse: events, persons, replay index    Postgres: users, projects, write keys, settings
- S3 store:   replay chunks (SeaweedFS by default, or any S3-compatible service)
-```
+The diagram's source is [`docs/architecture/architecture.html`](docs/architecture/architecture.html)
+([dark](docs/architecture/architecture-dark.html)).
 
 - **SDKs** batch events as JSON and upload replay as protobuf chunks. Both formats are defined in
   [`spec/`](spec/README.md), and conformance fixtures there keep the SDKs and the server in step.

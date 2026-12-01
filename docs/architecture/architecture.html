@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Path architecture</title>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&family=Noto+Serif:ital@0;1&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --color-paper:   #faf8f6;
+      --color-ink:     #2a2523;
+      --color-muted:   #5e5753;
+      --color-accent:  #c62a24;
+      --font-sans:     'Geist', system-ui, sans-serif;
+      --font-serif:    'Instrument Serif', 'Noto Serif', serif;
+      --font-mono:     'Geist Mono', ui-monospace, monospace;
+    }
+    body {
+      font-family: var(--font-sans);
+      background: var(--color-paper);
+      color: var(--color-ink);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 3rem 2rem;
+    }
+    .frame { max-width: 1200px; width: 100%; }
+    .diagram-container { width: 100%; overflow-x: auto; }
+    .eyebrow {
+      font-family: var(--font-mono);
+      font-size: 0.66rem;
+      font-weight: 500;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: var(--color-muted);
+      margin-bottom: 0.5rem;
+    }
+    h1 {
+      font-family: var(--font-serif);
+      font-size: clamp(1.5rem, 2.4vw + 0.75rem, 2rem);
+      font-weight: 400;
+      letter-spacing: -0.02em;
+      line-height: 1.15;
+      color: var(--color-ink);
+      margin-bottom: 1.5rem;
+    }
+    svg { width: 100%; min-width: 960px; display: block; }
+    @media print {
+      .diagram-container { overflow-x: visible; }
+      svg { min-width: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <p class="eyebrow">Architecture · Path</p>
+    <h1>How data moves from the apps to the dashboard</h1>
+    <div class="diagram-container">
+      <svg viewBox="0 0 960 600" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="architecture-title architecture-desc">
+        <title id="architecture-title">Path architecture</title>
+        <desc id="architecture-desc">The Android and iOS SDKs and the dashboard browser reach the self-hosted Path server through an HAProxy and Caddy edge, which routes ingest to the Go collector and dashboard queries to the Go query API; the collector writes events to ClickHouse and replay chunks to an S3 store and reads write keys from Postgres, and the query API reads all three stores.</desc>
+        <defs>
+          <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#5e5753"/></marker>
+          <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#c62a24"/></marker>
+          <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/></marker>
+        </defs>
+        <rect width="100%" height="100%" fill="#faf8f6"/>
+        <rect x="216" y="40" width="712" height="440" rx="8" fill="rgba(42,37,35,0.02)" stroke="rgba(42,37,35,0.10)" stroke-width="0.8"/>
+        <rect x="232" y="44" width="168" height="12" rx="2" fill="#faf8f6"/>
+        <text x="316" y="53" fill="#6b6460" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.14em">PATH SERVER · SELF-HOSTED</text>
+        
+        <path d="M184,188 H200 Q208,188 208,196 V238 Q208,246 216,246 H232" fill="none" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+        <path d="M184,264 H232" fill="none" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+        <path d="M184,340 H200 Q208,340 208,332 V290 Q208,282 216,282 H232" fill="none" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+        <path d="M308,228 V112 Q308,104 316,104 H576" fill="none" stroke="#c62a24" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+        <rect x="408.0" y="84" width="76" height="12" rx="2" fill="#faf8f6"/>
+        <text x="446" y="93" fill="#c62a24" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">/V1 · INGEST</text>
+        <path d="M308,300 V416 Q308,424 316,424 H576" fill="none" stroke="#5e5753" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <rect x="408.0" y="404" width="76" height="12" rx="2" fill="#faf8f6"/>
+        <text x="446" y="413" fill="#6b6460" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">/API · QUERY</text>
+        <path d="M624,136 V176 Q624,184 616,184 H512 Q504,184 504,192 V232" fill="none" stroke="#5e5753" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <rect x="538.0" y="164" width="44" height="12" rx="2" fill="#faf8f6"/>
+        <text x="560" y="173" fill="#6b6460" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">CHUNKS</text>
+        <path d="M672,136 V232" fill="none" stroke="#5e5753" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <rect x="680.0" y="196" width="44" height="12" rx="2" fill="#faf8f6"/>
+        <text x="702" y="205" fill="#6b6460" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">EVENTS</text>
+        <path d="M720,136 V176 Q720,184 728,184 H832 Q840,184 840,192 V232" fill="none" stroke="#5e5753" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <rect x="764.0" y="164" width="32" height="12" rx="2" fill="#faf8f6"/>
+        <text x="780" y="173" fill="#6b6460" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">KEYS</text>
+        <path d="M624,392 V352 Q624,344 616,344 H512 Q504,344 504,336 V296" fill="none" stroke="#5e5753" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <rect x="538.0" y="324" width="44" height="12" rx="2" fill="#faf8f6"/>
+        <text x="560" y="333" fill="#6b6460" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">REPLAY</text>
+        <path d="M672,392 V296" fill="none" stroke="#5e5753" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <rect x="682.0" y="316" width="48" height="12" rx="2" fill="#faf8f6"/>
+        <text x="706" y="325" fill="#6b6460" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">QUERIES</text>
+        <path d="M720,392 V352 Q720,344 728,344 H832 Q840,344 840,336 V296" fill="none" stroke="#5e5753" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <rect x="762.0" y="324" width="36" height="12" rx="2" fill="#faf8f6"/>
+        <text x="780" y="333" fill="#6b6460" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">USERS</text>
+        
+        <g>
+          <rect x="40" y="160" width="144" height="56" rx="6" fill="#faf8f6"/>
+          <rect x="40" y="160" width="144" height="56" rx="6" fill="rgba(94,87,83,0.10)" stroke="#6b6460" stroke-width="1"/>
+          <rect x="48" y="166" width="28" height="12" rx="2" fill="transparent" stroke="#5e5753" stroke-opacity="0.5" stroke-width="0.8"/>
+          <text x="62.0" y="175" fill="#5e5753" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">SDK</text>
+          <text x="112.0" y="194.0" fill="#2a2523" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Android SDK</text>
+          <text x="112.0" y="208.0" fill="#5e5753" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">Kotlin · API 23+</text>
+        </g>
+        <g>
+          <rect x="40" y="236" width="144" height="56" rx="6" fill="#faf8f6"/>
+          <rect x="40" y="236" width="144" height="56" rx="6" fill="rgba(94,87,83,0.10)" stroke="#6b6460" stroke-width="1"/>
+          <rect x="48" y="242" width="28" height="12" rx="2" fill="transparent" stroke="#5e5753" stroke-opacity="0.5" stroke-width="0.8"/>
+          <text x="62.0" y="251" fill="#5e5753" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">SDK</text>
+          <text x="112.0" y="270.0" fill="#2a2523" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">iOS SDK</text>
+          <text x="112.0" y="284.0" fill="#5e5753" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">Swift · iOS 15+</text>
+        </g>
+        <g>
+          <rect x="40" y="312" width="144" height="56" rx="6" fill="#faf8f6"/>
+          <rect x="40" y="312" width="144" height="56" rx="6" fill="rgba(94,87,83,0.10)" stroke="#6b6460" stroke-width="1"/>
+          <rect x="48" y="318" width="28" height="12" rx="2" fill="transparent" stroke="#5e5753" stroke-opacity="0.5" stroke-width="0.8"/>
+          <text x="62.0" y="327" fill="#5e5753" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">WEB</text>
+          <text x="112.0" y="346.0" fill="#2a2523" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Browser</text>
+          <text x="112.0" y="360.0" fill="#5e5753" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">dashboard (React SPA)</text>
+        </g>
+        <g>
+          <rect x="232" y="228" width="152" height="72" rx="6" fill="#faf8f6"/>
+          <rect x="232" y="228" width="152" height="72" rx="6" fill="#ffffff" stroke="#2a2523" stroke-width="1"/>
+          <rect x="240" y="234" width="32" height="12" rx="2" fill="transparent" stroke="#5e5753" stroke-opacity="0.5" stroke-width="0.8"/>
+          <text x="256.0" y="243" fill="#5e5753" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">EDGE</text>
+          <text x="308.0" y="270.0" fill="#2a2523" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Edge</text>
+          <text x="308.0" y="284.0" fill="#5e5753" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">HAProxy → Caddy</text>
+        </g>
+        <g>
+          <rect x="576" y="72" width="192" height="64" rx="6" fill="#faf8f6"/>
+          <rect x="576" y="72" width="192" height="64" rx="6" fill="rgba(198,42,36,0.08)" stroke="#c62a24" stroke-width="1.2"/>
+          <rect x="584" y="78" width="24" height="12" rx="2" fill="transparent" stroke="#c62a24" stroke-opacity="0.5" stroke-width="0.8"/>
+          <text x="596.0" y="87" fill="#c62a24" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">GO</text>
+          <text x="672.0" y="110.0" fill="#2a2523" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Collector</text>
+          <text x="672.0" y="124.0" fill="#5e5753" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">/v1/batch · /v1/replay</text>
+        </g>
+        <g>
+          <rect x="576" y="392" width="192" height="64" rx="6" fill="#faf8f6"/>
+          <rect x="576" y="392" width="192" height="64" rx="6" fill="#ffffff" stroke="#2a2523" stroke-width="1"/>
+          <rect x="584" y="398" width="24" height="12" rx="2" fill="transparent" stroke="#5e5753" stroke-opacity="0.5" stroke-width="0.8"/>
+          <text x="596.0" y="407" fill="#5e5753" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">GO</text>
+          <text x="672.0" y="430.0" fill="#2a2523" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Query API</text>
+          <text x="672.0" y="444.0" fill="#5e5753" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">/api/v1 · sessions</text>
+        </g>
+        <g>
+          <rect x="432" y="232" width="144" height="64" rx="6" fill="#faf8f6"/>
+          <rect x="432" y="232" width="144" height="64" rx="6" fill="rgba(42,37,35,0.05)" stroke="#5e5753" stroke-width="1"/>
+          <rect x="440" y="238" width="24" height="12" rx="2" fill="transparent" stroke="#5e5753" stroke-opacity="0.5" stroke-width="0.8"/>
+          <text x="452.0" y="247" fill="#5e5753" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">S3</text>
+          <text x="504.0" y="270.0" fill="#2a2523" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Object store</text>
+          <text x="504.0" y="284.0" fill="#5e5753" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">replay chunks</text>
+        </g>
+        <g>
+          <rect x="600" y="232" width="144" height="64" rx="6" fill="#faf8f6"/>
+          <rect x="600" y="232" width="144" height="64" rx="6" fill="rgba(42,37,35,0.05)" stroke="#5e5753" stroke-width="1"/>
+          <rect x="608" y="238" width="24" height="12" rx="2" fill="transparent" stroke="#5e5753" stroke-opacity="0.5" stroke-width="0.8"/>
+          <text x="620.0" y="247" fill="#5e5753" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">DB</text>
+          <text x="672.0" y="270.0" fill="#2a2523" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">ClickHouse</text>
+          <text x="672.0" y="284.0" fill="#5e5753" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">events · replay index</text>
+        </g>
+        <g>
+          <rect x="768" y="232" width="144" height="64" rx="6" fill="#faf8f6"/>
+          <rect x="768" y="232" width="144" height="64" rx="6" fill="rgba(42,37,35,0.05)" stroke="#5e5753" stroke-width="1"/>
+          <rect x="776" y="238" width="24" height="12" rx="2" fill="transparent" stroke="#5e5753" stroke-opacity="0.5" stroke-width="0.8"/>
+          <text x="788.0" y="247" fill="#5e5753" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">DB</text>
+          <text x="840.0" y="270.0" fill="#2a2523" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Postgres</text>
+          <text x="840.0" y="284.0" fill="#5e5753" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">projects · keys · users</text>
+        </g>
+        <line x1="40" y1="528" x2="920" y2="528" stroke="rgba(42,37,35,0.10)" stroke-width="0.8"/>
+        <text x="40" y="552" fill="#5e5753" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.14em">LEGEND</text>
+        <rect x="120" y="544" width="16" height="10" rx="2" fill="rgba(198,42,36,0.08)" stroke="#c62a24" stroke-width="0.8"/>
+        <text x="144" y="552" fill="#5e5753" font-size="9" font-family="'Geist', system-ui, sans-serif">Ingest path (focal)</text>
+        <rect x="272" y="544" width="16" height="10" rx="2" fill="#ffffff" stroke="#2a2523" stroke-width="0.8"/>
+        <text x="296" y="552" fill="#5e5753" font-size="9" font-family="'Geist', system-ui, sans-serif">Service</text>
+        <rect x="424" y="544" width="16" height="10" rx="2" fill="rgba(42,37,35,0.05)" stroke="#5e5753" stroke-width="0.8"/>
+        <text x="448" y="552" fill="#5e5753" font-size="9" font-family="'Geist', system-ui, sans-serif">Data store</text>
+        <rect x="576" y="544" width="16" height="10" rx="2" fill="rgba(94,87,83,0.10)" stroke="#6b6460" stroke-width="0.8"/>
+        <text x="600" y="552" fill="#5e5753" font-size="9" font-family="'Geist', system-ui, sans-serif">Client</text>
+        <line x1="728" y1="549" x2="752" y2="549" stroke="#2e5aa8" stroke-width="1.2"/>
+        <text x="760" y="552" fill="#5e5753" font-size="9" font-family="'Geist', system-ui, sans-serif">HTTPS from clients</text>
+      </svg>
+    </div>
+  </div>
+</body>
+</html>
