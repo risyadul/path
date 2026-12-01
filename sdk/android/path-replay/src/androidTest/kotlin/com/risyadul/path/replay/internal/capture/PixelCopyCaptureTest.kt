@@ -78,6 +78,41 @@ class ReplayTestActivity : Activity() {
 /** Draws nothing on its own after the first frame (no cursor, no animation). */
 class BlankTestActivity : Activity()
 
+/** Redraws about 30 times a second without layout passes, like a playing video or a shimmer. */
+class TickingView(
+    context: android.content.Context,
+) : View(context) {
+    private var frame = 0
+    private val tick =
+        Runnable {
+            frame++
+            invalidate()
+            schedule()
+        }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        schedule()
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(tick)
+        super.onDetachedFromWindow()
+    }
+
+    private fun schedule() {
+        postDelayed(tick, TICK_MILLIS)
+    }
+
+    override fun onDraw(canvas: android.graphics.Canvas) {
+        canvas.drawColor(if (frame % 2 == 0) 0xFFAA2222.toInt() else 0xFF2222AA.toInt())
+    }
+
+    private companion object {
+        const val TICK_MILLIS = 33L
+    }
+}
+
 /** A dialog-themed Activity: its window has elevation, so its surface carries insets. */
 class DialogTestActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -281,6 +316,46 @@ class PixelCopyCaptureTest {
     }
 
     /**
+     * A dialog over an Activity that keeps drawing (a playing video): the dialog's window is the
+     * one captured while the Activity's draws keep the gate dirty. Replay must still record it.
+     */
+    @Test
+    fun aDialogOverAnAnimatingActivityIsRecorded() {
+        recordAnimatingActivity(withDialog = true)
+    }
+
+    /** The control for [aDialogOverAnAnimatingActivityIsRecorded]: the same Activity, no dialog. */
+    @Test
+    fun anAnimatingActivityIsRecorded() {
+        recordAnimatingActivity(withDialog = false)
+    }
+
+    private fun recordAnimatingActivity(withDialog: Boolean) {
+        val (controller, recorder) = activeRecorder()
+        ActivityScenario.launch(BlankTestActivity::class.java).use { scenario ->
+            var dialog: Dialog? = null
+            instrumentation.runOnMainSync {
+                scenario.onActivity { activity ->
+                    activity.setContentView(TickingView(activity))
+                    recorder.onActivityResumed(activity)
+                    if (withDialog) {
+                        val shown = Dialog(activity)
+                        shown.setContentView(TextView(activity).apply { text = "Mini Pack" })
+                        shown.show()
+                        recorder.track(checkNotNull(shown.window))
+                        dialog = shown
+                    }
+                }
+            }
+            SystemClock.sleep(RECORD_MILLIS)
+            val report = "api=${Build.VERSION.SDK_INT} dialog=$withDialog ${controller.stats.snapshot()}"
+            android.util.Log.i("PathReplayTiming", report)
+            instrumentation.runOnMainSync { dialog?.dismiss() }
+            assertTrue(report, controller.stats.framesCaptured.get() >= 1)
+        }
+    }
+
+    /**
      * Once replay stops listening, no listener copy is left behind: draws no longer count. The
      * dialog is tracked before its window is attached, as autocapture does, which is when a
      * floating observer could carry a second copy of the listeners.
@@ -428,6 +503,7 @@ class PixelCopyCaptureTest {
         const val TIMEOUT_MILLIS = 5_000L
         const val POLL_MILLIS = 10L
         const val SETTLE_MILLIS = 600L
+        const val RECORD_MILLIS = 4_000L
         const val CONFIG =
             """{"kill_switch":false,"blocked_app_versions":[],"replay":{"enabled":true,"sample_rate":1,"max_fps":5,""" +
                 """"quality_wifi":"medium","quality_cellular":"low","cellular_allowed":false},"masking_rules":[]}"""
